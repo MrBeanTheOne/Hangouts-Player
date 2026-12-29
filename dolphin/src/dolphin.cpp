@@ -466,6 +466,8 @@ enum class Loading
 };
 std::atomic<Loading> s_loaded = Loading::None;
 int s_loading = 0;  // the slot, while one is being loaded
+double s_speed = 0;
+std::chrono::steady_clock::time_point s_speed_from;  // before this, the last load is still in Dolphin's measure
 
 // As Dolphin's State.cpp names them.
 std::filesystem::path SlotFile(int slot)
@@ -830,7 +832,11 @@ State Now()
 
 double Speed()
 {
-  return System().GetPerfMetrics().GetSpeed() * 100;
+  // Dolphin takes it over the last second of the emulated clock, and a load makes that one jump. The last good one until
+  // then.
+  if (!s_loading && std::chrono::steady_clock::now() > s_speed_from)
+    s_speed = System().GetPerfMetrics().GetSpeed() * 100;
+  return s_speed;
 }
 
 void Poll()
@@ -855,7 +861,10 @@ void Poll()
   ReadPad();
   ListenForKey();
   if (s_loading && s_loaded != Loading::None)
+  {
+    s_speed_from = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
     SaySlot("loaded", std::exchange(s_loading, 0), s_loaded == Loading::Done);
+  }
 }
 
 void Pause(bool on)

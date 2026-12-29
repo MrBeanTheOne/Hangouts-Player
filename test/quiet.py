@@ -280,6 +280,9 @@ def saves(_):
         p.tell("save", slot=1 + i % 3)
         said.append(p.until("saved")["ok"])
     check("60 saves while paused, on two cores", all(said), f"{said.count(False)} said they failed")
+    p.tell("resume"), p.until("resumed"), time.sleep(3), p.tell("load", slot=1), p.until("loaded")
+    speeds = [p.until("alive").get("speed") for _ in range(3)]
+    check("the speed makes sense after a load", all(s is not None and 50 < s < 150 for s in speeds), speeds)
     p.end()
 
 
