@@ -8,18 +8,25 @@
 //   crash   ends without a word after 3 s        freeze  stops answering after 3 s
 //   broken  can't be opened                      over    ends by itself after 3 s
 //   slow    runs at 40 %                         wide    16:9 (else 4:3)
+//   tone    sounds: 1 kHz, quietly (the others make no sound)
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cwctype>
 #include <filesystem>
+#include <numbers>
+#include <thread>
 
 #include <Windows.h>
+#include <Audioclient.h>
 #include <d3d11_1.h>
+#include <mmdeviceapi.h>
 #include <wrl/client.h>
 
 #include "commit.h"
 #include "engine.h"
+#include "lend.h"
 #include "shell.h"
 
 using Microsoft::WRL::ComPtr;
@@ -31,6 +38,7 @@ namespace
 HWND s_window;
 std::string s_game;
 std::string s_output;
+bool s_silent = false;
 Engine::State s_state = Engine::State::Starting;
 Clock::time_point s_booted;
 double s_seconds = 0;  // of play, without the pauses
@@ -50,6 +58,38 @@ bool Is(const char* what)
 }
 
 // A test picture that moves: stripes, and a box that runs along them.
+// ponytail: it stays on the device it starts on, and takes for granted that Windows mixes in float, as it does.
+void Tone()
+{
+  std::thread([id = std::wstring(s_output.begin(), s_output.end())] {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    ComPtr<IMMDeviceEnumerator> all;
+    ComPtr<IMMDevice> device;
+    ComPtr<IAudioClient> client;
+    ComPtr<IAudioRenderClient> render;
+    WAVEFORMATEX* format = nullptr;
+    UINT32 size = 0;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&all))) ||
+        FAILED(id.empty() ? all->GetDefaultAudioEndpoint(eRender, eConsole, &device) : all->GetDevice(id.c_str(), &device)) ||
+        FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, &client)) || FAILED(client->GetMixFormat(&format)) ||
+        FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, 1'000'000, 0, format, nullptr)) ||
+        FAILED(client->GetBufferSize(&size)) || FAILED(client->GetService(IID_PPV_ARGS(&render))) || FAILED(client->Start()))
+      return Shell::SayText("note", "no sound");
+    const double step = 2 * std::numbers::pi * 1000 / format->nSamplesPerSec;
+    for (double at = 0;; Sleep(10))
+    {
+      UINT32 waiting = 0;
+      BYTE* data = nullptr;
+      if (FAILED(client->GetCurrentPadding(&waiting)) || FAILED(render->GetBuffer(size - waiting, &data)))
+        return;
+      auto* out = reinterpret_cast<float*>(data);
+      for (UINT32 i = 0; i < size - waiting; ++i, at += step)
+        out = std::fill_n(out, format->nChannels, s_state == Engine::State::Running ? 0.1f * static_cast<float>(std::sin(at)) : 0.0f);
+      render->ReleaseBuffer(size - waiting, 0);
+    }
+  }).detach();
+}
+
 void Draw()
 {
   ComPtr<ID3D11Texture2D> back;
@@ -75,6 +115,7 @@ void Draw()
   const D3D11_RECT box = {x, h / 2 - side / 2, x + side, h / 2 + side / 2};
   constexpr float WHITE[4] = {1, 1, 1, 1};
   context->ClearView(view.Get(), WHITE, &box, 1);
+  Lend::Picture(back.Get(), {0, 0, w, h});
   s_chain->Present(0, 0);
 }
 }  // namespace
@@ -95,7 +136,7 @@ std::string Commit()
 }
 std::vector<std::string> Can()
 {
-  return {"options"};
+  return {"options", "lends"};
 }
 int Players()
 {
@@ -136,6 +177,7 @@ bool Open(const Options& options, HWND window)
 {
   s_window = window;
   Output(options.output);
+  s_silent = options.silent;
   std::error_code error;
   std::filesystem::create_directories(reinterpret_cast<const char8_t*>(options.data.c_str()), error);
   if (error)
@@ -184,6 +226,9 @@ void Poll()
   {
     s_state = State::Running;
     Output(s_output);
+    Lend::Open();
+    if (Is("tone") && !s_silent)
+      Tone();
   }
   if (s_state == State::Running)
   {

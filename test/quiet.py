@@ -1,6 +1,6 @@
 """Checks a player against PLAYER.md with nothing to see or hear: its parent is a window that's never shown, its
 game an endless loop of ours, its sound goes nowhere.   python test/quiet.py [dolphin|stand-in]"""
-import ctypes as C, gc, json, os, queue, shutil, socket, struct, subprocess, sys, tempfile, threading, time, winreg
+import ctypes as C, gc, json, mmap, os, queue, shutil, socket, struct, subprocess, sys, tempfile, threading, time, winreg
 from ctypes import wintypes as W
 
 import psutil
@@ -11,6 +11,7 @@ EXE = os.path.join(ROOT, "out", WHICH, f"hangouts-player-{WHICH}.exe")
 HERE = tempfile.mkdtemp(prefix="player-")
 DATA, GAMES = os.path.join(HERE, "data ü"), os.path.join(HERE, "games é")
 LOOP = os.path.join(GAMES, "loop.dol" if WHICH == "dolphin" else "loop.standin")
+SHOWS = os.path.join(GAMES, "shows.dol") if WHICH == "dolphin" else LOOP
 
 u = C.WinDLL("user32")
 PROC = C.WINFUNCTYPE(C.c_ssize_t, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
@@ -145,6 +146,9 @@ def make_games():
     code = struct.pack(">I", 0x48000000).ljust(32, b"\0")
     header = struct.pack(">57I", *([0x100] + [0] * 17), *([0x80003100] + [0] * 17), *([len(code)] + [0] * 17), 0, 0, 0x80003100)
     open(LOOP, "wb").write(header.ljust(0x100, b"\0") + code)
+    # one that shows something: it tells the console's video output how many lines, and where in memory they lie, then stays there
+    code = struct.pack(">7I", 0x3C60CC00, 0x38A00F06, 0xB0A32000, 0x3C800010, 0x9083201C, 0x90832024, 0x48000000).ljust(32, b"\0")
+    open(SHOWS, "wb").write(header.ljust(0x100, b"\0") + code)
     # files that only look like games
     for i, (name, size) in enumerate((("empty.iso", 0), ("short.iso", 100), ("noise.iso", 3_000_000), ("noise.rvz", 200_000), ("noise.gcz", 200_000),
                                       ("noise.wbfs", 200_000), ("noise.ciso", 200_000), ("noise.wia", 200_000), ("deeper/noise.gcm", 200_000))):
@@ -214,6 +218,30 @@ def network(parent):
         except TimeoutError:
             came = False
     check("a game doesn't get to the network", not came and p.p.wait(12) == 0)
+
+
+def lending(parent):
+    """The picture for a share is there for whoever is told its name, and the last one stays while paused."""
+    p = play(parent, game=SHOWS, data=DATA + "8")
+    p.tell("bounds", x=0, y=0, w=640, h=480)
+    p.until("started")
+    said = [e for e in p.seen if e["ev"] == "lends"] or [p.until("lends")]
+    with mmap.mmap(-1, 24, tagname="Local\\" + said[0]["name"]) as shared:
+        look = lambda: struct.unpack("<6I", shared[:24])
+        p.until("alive"), p.until("alive")
+        version, generation, w, h, count, process = look()
+        check("lends its picture", (version, process) == (1, p.p.pid) and generation > 0 and w > 0 and h > 0 and count > 0, look())
+        if WHICH == "dolphin":  # its texture is 640 x 240
+            shape = [(e["w"], e["h"]) for e in p.seen if e["ev"] == "shape"][-1]
+            check("in the shape it's shown in, not as it's stored", (w, h) == shape != (640, 240), f"{w} x {h}")
+        time.sleep(1)
+        # (a picture that stands still, as the one of our test game for Dolphin, comes once)
+        check("each new one", WHICH == "dolphin" or look()[4] - count > 45, look()[4] - count)
+        p.tell("pause"), p.until("paused"), time.sleep(0.2)
+        count = look()[4]
+        time.sleep(0.5)
+        check("and the last one stays while paused", look()[4] == count > 0)
+    p.end()
 
 
 def rights(pid):
@@ -450,7 +478,7 @@ make_games()
 before = registry()
 home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os.path.expanduser("~"), "Documents", "Dolphin Emulator")]
 had = [os.path.exists(h) for h in home]
-together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()))
+together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()))
 if WHICH == "stand-in":
     together((stand_in, Parent()))
 together(*[(lane, n) for n in range(4)])

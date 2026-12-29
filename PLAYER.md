@@ -38,6 +38,7 @@ One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin
 | `{"ev":"shape","w":832,"h":456}` | The picture's own size, at each change. Give it a box of that shape; else it adds black bars itself |
 | `{"ev":"started"}` | The game runs and its picture shows |
 | `{"ev":"output","on":"{0.0.0.00000000}.{1a2b...}"}` | Where the game sounds: when it begins to run, after the command `output`, and when that changes by itself. `""`: on Windows' default. So `""` after another device was asked for means: that one isn't there, or can't be opened. `"none"`: nowhere, there's no output at all; it looks for one by itself |
+| `{"ev":"lends","name":"hangouts-picture-1f0c..."}` | Once, when the game runs: where its picture can be read, below |
 | `{"ev":"alive","speed":100}` | Every second, from soon after the start. `speed` in %, and only while the game runs |
 | `{"ev":"paused"}`, `{"ev":"resumed"}` | After `pause` and `resume` |
 | `{"ev":"saved","slot":1,"ok":true}`, `{"ev":"loaded","slot":1,"ok":true}` | After `save` and `load`. Not `ok`: the slot is empty or damaged, and the game goes on where it was |
@@ -51,6 +52,7 @@ One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin
 - `saves`: `save` and `load`, slots 1 to 3
 - `keys`: playing with the keyboard, and changing its keys
 - `options`: the picture's settings, below
+- `lends`: its picture can be shared on its own, below
 - `rooms`: playing with others over the network (not described yet)
 
 **Error codes:** `arguments`, `no_window`, `data_folder`, `cant_open` (no game, a broken one, or not one of its own), `cant_start`.
@@ -98,6 +100,22 @@ A player says only what it has, and only the choices this PC can do. They count 
 | `shape` | The picture's shape | `auto` (as the game wants), `4:3`, `16:9`, `fill` (stretched over all of its box: give it all the room there is) |
 
 An option or a choice Hangouts doesn't know isn't shown.
+
+## Lending the picture
+So that a share of the game shows the game and nothing else: not Hangouts' window, but the finished picture itself, on the graphics card. The player says a name nobody can guess (`lends`), and under `Local\<name>` lies a shared memory of six 32-bit numbers:
+
+| | |
+|---|---|
+| `version` | 1 |
+| `generation` | Which texture it's in now, 0 for none yet. A new one with each new size |
+| `width`, `height` | How large to show it. The texture itself can be squeezed |
+| `pictures` | Goes up with each picture |
+| `process` | The player's. When it's gone, so is the game |
+
+- **The texture** is `Local\<name>-<generation>`: Direct3D 11, shared by name, with a keyed mutex whose key is 0 on both sides. The reader copies it and lets go at once.
+- **The player waits for the reader 2 ms at most.** After that the picture is left out.
+- Every picture goes in, also while nobody reads: a game that stands still or is paused shows no other, and a share may begin then.
+- **It works only on the same graphics card.** On another the texture can't be opened.
 
 ## The keyboard
 - **The game hears the keyboard only while it has it** (`focus`), so a key pressed in Hangouts never plays. It hears the controller while Hangouts' window is in front.

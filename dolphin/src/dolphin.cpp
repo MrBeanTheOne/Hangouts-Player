@@ -45,6 +45,7 @@
 #include "UICommon/CommandLineParse.h"
 #include "UICommon/GameFile.h"
 #include "UICommon/UICommon.h"
+#include "VideoBackends/D3D/DXTexture.h"
 #include "VideoCommon/PerformanceMetrics.h"
 #include "VideoCommon/Present.h"
 #include "VideoCommon/VideoBackendBase.h"
@@ -56,6 +57,7 @@
 #include <DbgHelp.h>
 
 #include "commit.h"
+#include "lend.h"
 #include "shell.h"
 
 // (dinput.h has them, and wants to be told which version it is)
@@ -73,7 +75,7 @@ constexpr const char* OURS = "1";
 constexpr int SLOTS = 3;
 
 WindowSystemInfo s_wsi;
-std::optional<Common::EventHook> s_state_hook, s_devices_hook, s_present_hook;
+std::optional<Common::EventHook> s_state_hook, s_devices_hook, s_present_hook, s_picture_hook;
 std::atomic<bool> s_ended = false;
 std::atomic<bool> s_devices_changed = true;
 bool s_booted = false;
@@ -776,7 +778,7 @@ std::string Commit()
 
 std::vector<std::string> Can()
 {
-  return {"saves", "keys", "options"};
+  return {"saves", "keys", "options", "lends"};
 }
 
 int Players()
@@ -933,6 +935,14 @@ void Poll()
     SaySaves();
     SayPicture();
     PlayOn(s_output);
+    // (another backend of Dolphin's draws with something else)
+    if (g_backend_info.api_type == APIType::D3D && !s_picture_hook)
+    {
+      Lend::Open();
+      s_picture_hook = GetVideoEvents().picture_event.Register([](const AbstractTexture& t, const MathUtil::Rectangle<int>& r) {
+        Lend::Picture(static_cast<const DX11::DXTexture&>(t).GetD3DTexture(), {r.left, r.top, r.right, r.bottom});
+      });
+    }
   }
   if (s_ran && (now == State::Running || now == State::Paused))
     WatchOutput(now);
@@ -1077,6 +1087,7 @@ void Close()
   s_state_hook.reset();
   s_devices_hook.reset();
   s_present_hook.reset();
+  s_picture_hook.reset();
   if (!s_picture_times.empty())
   {
     std::string lines;
@@ -1127,6 +1138,7 @@ void Host_JitProfileDataWiped()
 void Host_RequestRenderWindowSize(int width, int height)
 {
   Shell::Say({{"ev", Json("shape")}, {"w", Json(width)}, {"h", Json(height)}});
+  Lend::Shape(width, height);
 }
 // The game hears the controller while Hangouts' window is in front, whichever part of it has the
 // keyboard. The keyboard it hears only while it has it (MapControls).

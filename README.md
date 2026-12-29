@@ -8,7 +8,7 @@ They come without games and won't help to find any. You need your own.
 |---|---|
 | [`dolphin`](dolphin) | GameCube and Wii, with [Dolphin](https://dolphin-emu.org) 2612 |
 | `stand-in` | A player without an emulator, for testing the other side |
-| `shell` | What all players share: the pipe, the window, the end. It knows no emulator |
+| `shell` | What all players share: the pipe, the window, lending the picture, the end. It knows no emulator |
 | `PLAYER.md` | Every message both ways. A copy: the original belongs to Hangouts |
 | `test` | Checks for any player, with nothing to see or hear |
 

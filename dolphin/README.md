@@ -5,7 +5,7 @@ GameCube and Wii games, with the engine of [Dolphin](https://dolphin-emu.org) 26
 | | |
 |---|---|
 | `upstream` | Dolphin, as a submodule pinned to its commit |
-| `patches` | The changes to it: `0001` adds `src` to its build, `0002` a switch for the network, `0003` a device for the sound |
+| `patches` | The changes to it: `0001` adds `src` to its build, `0002` a switch for the network, `0003` a device for the sound, `0004` hands out the finished picture |
 | `ships.txt` | What goes out beside the program: Dolphin's own data, and every licence |
 | `src` | Dolphin behind `shell/engine.h`: settings, controllers, saved states, the list of games |
 
