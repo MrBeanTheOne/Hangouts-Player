@@ -573,6 +573,75 @@ bool OpenFolder(const Engine::Options& options)
   return true;
 }
 
+// ---- the list ----
+
+// A broken file can make Dolphin's readers loop, crash or ask for gigabytes. It costs its own entry then, not the list.
+constexpr auto FILE_TIME = std::chrono::seconds(3);
+constexpr int STUCK_MAX = 8;  // so many at once: enough of this folder
+constexpr SIZE_T LIST_MEMORY = SIZE_T{2} << 30;
+
+struct Reading
+{
+  std::string path;
+  std::unique_ptr<UICommon::GameFile> game;
+  HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  ~Reading() { CloseHandle(done); }
+};
+
+void ReadGame(Reading* reading)
+{
+  try
+  {
+    auto game = std::make_unique<UICommon::GameFile>(reading->path);
+    if (game->IsValid())
+      reading->game = std::move(game);
+  }
+  catch (const std::exception&)
+  {
+  }
+}
+
+// (a function of its own: __try and C++ objects don't go together)
+void ReadGuarded(Reading* reading)
+{
+  __try
+  {
+    ReadGame(reading);
+  }
+  __except (EXCEPTION_EXECUTE_HANDLER)
+  {
+  }
+}
+
+// Null for a file that's no game of ours. `stuck` counts those that never ended: their thread stays, until the process goes.
+std::unique_ptr<UICommon::GameFile> ReadInTime(const std::string& path, int& stuck)
+{
+  const auto reading = std::make_shared<Reading>(path);
+  std::thread([reading] {
+    ReadGuarded(reading.get());
+    SetEvent(reading->done);
+  }).detach();
+  const auto limit = static_cast<DWORD>(std::chrono::milliseconds(FILE_TIME).count());
+  if (WaitForSingleObject(reading->done, limit) != WAIT_OBJECT_0)
+  {
+    ++stuck;
+    Shell::SayText("note", "gave up on " + path);
+    return nullptr;
+  }
+  return std::move(reading->game);
+}
+
+void LimitMemory(SIZE_T bytes)
+{
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {};
+  limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+  limit.ProcessMemoryLimit = bytes;
+  // (kept open: the limit goes with it)
+  const HANDLE job = CreateJobObjectW(nullptr, nullptr);
+  SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof(limit));
+  AssignProcessToJobObject(job, GetCurrentProcess());
+}
+
 void KeepAwake(bool on)
 {
   // somebody with a controller touches neither mouse nor keyboard
@@ -616,15 +685,16 @@ void List(const Options& options, const std::string& folder)
 {
   if (!OpenFolder(options))
     return;
+  LimitMemory(LIST_MEMORY);
   const Core::TitleDatabase titles;
   constexpr std::string_view KINDS[] = {".iso",  ".gcm", ".gcz", ".ciso", ".rvz",
                                         ".wbfs", ".wia", ".tgc", ".nfs"};
-  int games = 0, skipped = 0;
+  int games = 0, skipped = 0, stuck = 0;
   std::error_code error;
   auto at = std::filesystem::recursive_directory_iterator(
       StringToPath(folder), std::filesystem::directory_options::skip_permission_denied, error);
   // (a folder that can't be read ends this one, not the program)
-  for (; !error && at != std::filesystem::end(at) && !Shell::Stopping(); at.increment(error))
+  for (; !error && at != std::filesystem::end(at) && !Shell::Stopping() && stuck < STUCK_MAX; at.increment(error))
   {
     std::error_code no;
     if (!at->is_regular_file(no))
@@ -633,12 +703,13 @@ void List(const Options& options, const std::string& folder)
     Common::ToLower(&kind);
     if (std::ranges::find(KINDS, kind) == std::end(KINDS))
       continue;
-    const UICommon::GameFile game(PathToString(at->path()));
-    if (!game.IsValid())
+    const auto read = ReadInTime(PathToString(at->path()), stuck);
+    if (!read)
     {
       ++skipped;
       continue;
     }
+    const UICommon::GameFile& game = *read;
     ++games;
     const auto region = [&]() -> std::string {
       switch (game.GetRegion())

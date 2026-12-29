@@ -143,6 +143,13 @@ def make_games():
         open(os.path.join(GAMES, name), "wb").write(magic + __import__("random").Random(name).randbytes(100_000))
 
 
+    # a Wii disc that says it has four billion parts: Dolphin's reader doesn't come back from it
+    endless = bytearray(b"\xff" * 0x60000)
+    endless[0:6], endless[0x18:0x1C] = b"XXXE01", struct.pack(">I", 0x5D1C9EA3)
+    endless[0x40000:0x40008] = struct.pack(">II", 0xFFFFFFFF, 0x40020 >> 2)
+    open(os.path.join(GAMES, "endless.iso"), "wb").write(endless)
+
+
 def basics(parent):
     a = play(parent)
     hello = a.until("hello")
@@ -242,7 +249,7 @@ def lists(_):
     p = Player("list", "--games", GAMES, data=DATA + "4")
     done = p.until("done", 60)
     games = [e for e in p.seen if e["ev"] == "game"]
-    want = (0, 14) if WHICH == "dolphin" else (7, 0)
+    want = (0, 15) if WHICH == "dolphin" else (7, 0)
     check("lists a folder of rubbish" if WHICH == "dolphin" else "lists its games", (done["games"], done["skipped"]) == want and p.p.wait(5) == 0 and len(games) == want[0],
           done, f"{(time.time() - p.t0) * 1000:.0f} ms")
     e = Player("list", "--games", os.path.join(HERE, "no such folder"), data=DATA + "4")
