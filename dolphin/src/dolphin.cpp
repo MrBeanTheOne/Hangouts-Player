@@ -497,27 +497,50 @@ void SaySlot(const char* event, int slot, bool ok)
 // ---- a standstill, for our own tests ----
 
 std::atomic<u32> s_pictures = 0;
+// When each picture came, in ms since the first. (Dolphin's own log of that writes a line a picture on the game's
+// thread: a slow disk then makes the very stutter it's there to measure.)
+std::vector<float> s_picture_times;
 
-// With PLAYER_WATCH_STALLS set to a folder: when a running game shows no picture for 0.7 s, what every
-// thread waits for goes into a small dump there, up to five a run. From a thread of its own.
+// With PLAYER_TIMES set: when each picture came, into Logs/pictures.txt at the end.
+// With PLAYER_WATCH_STALLS set to a folder: when a running game shows no picture for 0.12 s, what every
+// thread waits for goes into a small dump there, up to twelve a run. From a thread of its own.
 void WatchStalls()
 {
   wchar_t folder[MAX_PATH];
   const DWORD size = GetEnvironmentVariableW(L"PLAYER_WATCH_STALLS", folder, MAX_PATH);
-  if (size == 0 || size >= MAX_PATH)
+  const bool watch = size > 0 && size < MAX_PATH;
+  if (!watch && GetEnvironmentVariableW(L"PLAYER_TIMES", nullptr, 0) == 0)
     return;
-  s_present_hook = GetVideoEvents().after_present_event.Register([](const PresentInfo&) { ++s_pictures; });
+  s_picture_times.reserve(1 << 20);
+  s_present_hook = GetVideoEvents().after_present_event.Register([](const PresentInfo&) {
+    static const auto first = std::chrono::steady_clock::now();
+    const std::chrono::duration<float, std::milli> at = std::chrono::steady_clock::now() - first;
+    if (s_picture_times.size() < s_picture_times.capacity())
+      s_picture_times.push_back(at.count());
+    ++s_pictures;
+  });
+  if (!watch)
+    return;
   std::thread([where = std::wstring(folder)] {
+    using Clock = std::chrono::steady_clock;
     u32 before = 0;
-    int still = 0, written = 0;
-    while (written < 5)
+    int written = 0;
+    bool seen = false;
+    auto since = Clock::now();
+    while (written < 12)
     {
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
       const u32 now = s_pictures;
-      still = now == before && now > 60 && Core::GetState(Core::System::GetInstance()) == Core::State::Running ? still + 1 : 0;
-      before = now;
-      if (still != 7)
+      if (now != before || now < 600 || Core::GetState(Core::System::GetInstance()) != Core::State::Running)
+      {
+        before = now;
+        since = Clock::now();
+        seen = false;
         continue;
+      }
+      if (seen || Clock::now() - since < std::chrono::milliseconds(120))
+        continue;
+      seen = true;
       ++written;
       const std::wstring name = where + L"/stall-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
                                 std::to_wstring(written) + L".dmp";
@@ -525,7 +548,7 @@ void WatchStalls()
       MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, MiniDumpWithThreadInfo, nullptr,
                         nullptr, nullptr);
       CloseHandle(file);
-      Shell::SayText("note", "no picture for 0.7 s, see the dump");
+      Shell::SayText("note", "no picture for 0.12 s, see the dump");
     }
   }).detach();
 }
@@ -928,6 +951,13 @@ void Close()
   s_state_hook.reset();
   s_devices_hook.reset();
   s_present_hook.reset();
+  if (!s_picture_times.empty())
+  {
+    std::string lines;
+    for (const float at : s_picture_times)
+      lines += fmt::format("{:.2f}\n", at);
+    File::WriteStringToFile(File::GetUserPath(D_LOGS_IDX) + "pictures.txt", lines);
+  }
   s_pad = nullptr;
   UICommon::ShutdownControllers();
   UICommon::Shutdown();
