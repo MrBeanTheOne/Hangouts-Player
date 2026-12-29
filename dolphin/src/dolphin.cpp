@@ -79,6 +79,8 @@ bool s_ran = false;
 
 // What a GameCube controller has: the id of the button that plays it, Dolphin's name for it, what
 // the console calls it, and the key it starts with.
+// The keys are a PC player's: WASD steers, and the right hand has the four buttons where they are on
+// a controller (I, J, K, L). No Shift: pressed five times, Windows asks about Sticky Keys.
 struct Control
 {
   const char* id;
@@ -87,22 +89,22 @@ struct Control
   const char* key;
 };
 constexpr Control CONTROLS[] = {
-    {"south", "Buttons/A", "A", "X"},
-    {"east", "Buttons/B", "B", "Z"},
-    {"west", "Buttons/X", "X", "C"},
-    {"north", "Buttons/Y", "Y", "S"},
-    {"right_shoulder", "Buttons/Z", "Z", "D"},
+    {"south", "Buttons/A", "A", "K"},
+    {"east", "Buttons/B", "B", "L"},
+    {"west", "Buttons/X", "X", "J"},
+    {"north", "Buttons/Y", "Y", "I"},
+    {"right_shoulder", "Buttons/Z", "Z", "O"},
     {"start", "Buttons/Start", "Start", "RETURN"},
     {"left_trigger", "Triggers/L", "L", "Q"},
-    {"right_trigger", "Triggers/R", "R", "W"},
-    {"left_up", "Main Stick/Up", "Stick up", "UP"},
-    {"left_down", "Main Stick/Down", "Stick down", "DOWN"},
-    {"left_left", "Main Stick/Left", "Stick left", "LEFT"},
-    {"left_right", "Main Stick/Right", "Stick right", "RIGHT"},
-    {"right_up", "C-Stick/Up", "C-Stick up", "I"},
-    {"right_down", "C-Stick/Down", "C-Stick down", "K"},
-    {"right_left", "C-Stick/Left", "C-Stick left", "J"},
-    {"right_right", "C-Stick/Right", "C-Stick right", "L"},
+    {"right_trigger", "Triggers/R", "R", "SPACE"},
+    {"left_up", "Main Stick/Up", "Stick up", "W"},
+    {"left_down", "Main Stick/Down", "Stick down", "S"},
+    {"left_left", "Main Stick/Left", "Stick left", "A"},
+    {"left_right", "Main Stick/Right", "Stick right", "D"},
+    {"right_up", "C-Stick/Up", "C-Stick up", "UP"},
+    {"right_down", "C-Stick/Down", "C-Stick down", "DOWN"},
+    {"right_left", "C-Stick/Left", "C-Stick left", "LEFT"},
+    {"right_right", "C-Stick/Right", "C-Stick right", "RIGHT"},
     {"up", "D-Pad/Up", "Cross up", "T"},
     {"down", "D-Pad/Down", "Cross down", "G"},
     {"left", "D-Pad/Left", "Cross left", "F"},
