@@ -877,10 +877,10 @@ void Save(int slot)
   const auto file = SlotFile(slot);
   const s64 before = SavedAt(file);
   s_saved_ticks[slot] = 0;
-  Core::RunOnCPUThread(System(), [slot] {
-    s_saved_ticks[slot] = System().GetCoreTiming().GetTicks();
-    ::State::Save(System(), static_cast<u32>(slot));  // at once, on this thread
-  });
+  Core::RunOnCPUThread(System(), [slot] { s_saved_ticks[slot] = System().GetCoreTiming().GetTicks(); });
+  // From this thread, not in the job above: it takes Dolphin's "a save is under way" lock at once, and the thread below
+  // waits for that one. (The two moments differ only while the game runs, and then no load is of "this very moment".)
+  ::State::Save(System(), static_cast<u32>(slot));
   // Dolphin writes it on a thread of its own, and this waits for that.
   s_saver = std::thread([slot, file, before] {
     ::State::GetUnixTimeOfSlot(static_cast<u32>(slot));

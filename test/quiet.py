@@ -266,6 +266,23 @@ def keys(_):
     p.end()
 
 
+def saves(_):
+    """A save that worked says so, also when the PC is busy: the player has two cores for all its threads."""
+    parent = Parent()
+    p = play(parent, data=DATA + "6")
+    if "saves" not in p.until("hello")["can"]:
+        return p.end()
+    p.until("started")
+    psutil.Process(p.p.pid).cpu_affinity([0, 1])
+    p.tell("pause"), p.until("paused")
+    said = []
+    for i in range(60):
+        p.tell("save", slot=1 + i % 3)
+        said.append(p.until("saved")["ok"])
+    check("60 saves while paused, on two cores", all(said), f"{said.count(False)} said they failed")
+    p.end()
+
+
 def options(_):
     parent = Parent()
     pad = lambda: Player("pad", "--parent", parent.hwnd, data=DATA + "5")
@@ -347,7 +364,7 @@ make_games()
 before = registry()
 home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os.path.expanduser("~"), "Documents", "Dolphin Emulator")]
 had = [os.path.exists(h) for h in home]
-together((basics, Parent()), (ends, None), (keys, None), (options, None), (lists, None))
+together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None))
 if WHICH == "stand-in":
     together((stand_in, Parent()))
 together(*[(lane, n) for n in range(4)])
