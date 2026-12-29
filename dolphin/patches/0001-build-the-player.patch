@@ -1,0 +1,13 @@
+--- a/Source/Core/CMakeLists.txt
++++ b/Source/Core/CMakeLists.txt
+@@ -11,6 +11,10 @@ if(ENABLE_NOGUI)
+   add_subdirectory(DolphinNoGUI)
+ endif()
+ 
++if(PLAYER_DIR)
++  add_subdirectory(${PLAYER_DIR} HangoutsPlayer)
++endif()
++
+ if(ENABLE_CLI_TOOL)
+   add_subdirectory(DolphinTool)
+ endif()

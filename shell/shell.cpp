@@ -1,0 +1,593 @@
+// Copyright 2026 Hangouts
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// Three threads of ours. The window has its own, which only pumps messages: a child window of
+// another process shares its input queue with that process, so whatever blocks here would block the
+// host's mouse and keyboard. The pipe has one, since reading it blocks. Everything slow is main's.
+
+#include "shell.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdint>
+#include <mutex>
+#include <optional>
+#include <queue>
+#include <string_view>
+#include <thread>
+
+#include <Windows.h>
+#include <shellapi.h>
+
+#include "engine.h"
+
+namespace
+{
+using Clock = std::chrono::steady_clock;
+using Shell::Json;
+using Shell::Say;
+
+constexpr int PROTOCOL = 1;
+constexpr int SLOTS = 3;
+constexpr size_t LINE_MAX_BYTES = 4096;
+
+// A game that hasn't ended this long after it was asked is cut off: first by the emulator, then with
+// the whole process.
+constexpr auto POWER_OFF = std::chrono::seconds(3);
+constexpr auto CUT_OFF = std::chrono::seconds(10);
+
+constexpr UINT WM_BOUNDS = WM_APP + 1;     // wParam: x, y; lParam: w, h
+constexpr UINT WM_SHOW_GAME = WM_APP + 2;  // wParam: shown
+constexpr UINT WM_KEYBOARD = WM_APP + 3;   // wParam: 1 to the game, 0 to the parent
+
+HWND s_parent = nullptr;
+std::atomic<HWND> s_window = nullptr;
+HANDLE s_wake = nullptr;  // auto-reset: something for main to do
+HANDLE s_out = nullptr;
+
+std::atomic<bool> s_stop = false;
+std::atomic<bool> s_resized = false;
+std::atomic<bool> s_input = true;
+std::atomic<bool> s_keyboard = false;
+std::atomic<bool> s_watching = false;
+
+std::mutex s_commands_lock;
+std::queue<picojson::object> s_commands;
+
+void AskToStop()
+{
+  if (s_stop.exchange(true))
+    return;
+  Shell::Wake();
+  // whatever hangs on the way out, the process doesn't stay
+  std::thread([] {
+    std::this_thread::sleep_for(CUT_OFF);
+    TerminateProcess(GetCurrentProcess(), 3);
+  }).detach();
+}
+
+// ---- the window ----
+
+LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+  switch (msg)
+  {
+  case WM_BOUNDS:
+    SetWindowPos(hwnd, nullptr, static_cast<int>(static_cast<uint32_t>(wparam)),
+                 static_cast<int>(wparam >> 32), static_cast<int>(static_cast<uint32_t>(lparam)),
+                 static_cast<int>(lparam >> 32), SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+    return 0;
+  case WM_SHOW_GAME:
+    ShowWindow(hwnd, wparam ? SW_SHOWNA : SW_HIDE);
+    return 0;
+  case WM_KEYBOARD:
+    SetFocus(wparam ? hwnd : s_parent);
+    return 0;
+
+  case WM_SIZE:
+    s_resized = true;
+    Shell::Wake();
+    return 0;
+  case WM_LBUTTONDOWN:
+  case WM_RBUTTONDOWN:
+    SetFocus(hwnd);
+    return 0;
+  case WM_SETFOCUS:
+  case WM_KILLFOCUS:
+    s_keyboard = msg == WM_SETFOCUS;
+    Say({{"ev", Json("focus")}, {"on", Json(msg == WM_SETFOCUS)}});
+    Shell::Wake();
+    return 0;
+  case WM_KEYDOWN:
+    // (not again while it's held)
+    if ((wparam == VK_ESCAPE || wparam == VK_F11) && !(lparam & (1 << 30)))
+      Say({{"ev", Json("key")}, {"key", Json(wparam == VK_ESCAPE ? "escape" : "f11")}});
+    return 0;
+  case WM_ERASEBKGND:
+    return 1;
+  case WM_DESTROY:
+    s_window = nullptr;
+    AskToStop();  // the parent took it along, unless we're ending already
+    return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+void WindowThread(HANDLE made)
+{
+  WNDCLASSEXW wc = {};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = WndProc;
+  wc.hInstance = GetModuleHandleW(nullptr);
+  wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+  wc.lpszClassName = L"HangoutsPlayer";
+  RegisterClassExW(&wc);
+
+  // hidden until the game runs: the host shows its own page until then
+  s_window = CreateWindowExW(WS_EX_NOPARENTNOTIFY, wc.lpszClassName, L"", WS_CHILD | WS_CLIPSIBLINGS, 0,
+                             0, 640, 480, s_parent, nullptr, wc.hInstance, nullptr);
+  SetEvent(made);
+  if (!s_window)
+    return;
+
+  MSG msg;
+  while (GetMessageW(&msg, nullptr, 0, 0) > 0)
+  {
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+  if (const HWND hwnd = s_window)
+    DestroyWindow(hwnd);
+}
+
+void ToWindow(UINT msg, WPARAM wparam = 0, LPARAM lparam = 0)
+{
+  if (const HWND hwnd = s_window)
+    PostMessageW(hwnd, msg, wparam, lparam);
+}
+
+// ---- the commands ----
+
+std::optional<int> Number(const picojson::object& command, const char* key, int least, int most)
+{
+  const auto it = command.find(key);
+  if (it == command.end() || !it->second.is<double>())
+    return std::nullopt;
+  const double value = it->second.get<double>();
+  if (!(value >= least && value <= most))
+    return std::nullopt;
+  return static_cast<int>(value);
+}
+
+std::string Text(const picojson::object& command, const char* key)
+{
+  const auto it = command.find(key);
+  return it != command.end() && it->second.is<std::string>() ? it->second.get<std::string>() : "";
+}
+
+bool On(const picojson::object& command)
+{
+  const auto it = command.find("on");
+  return it == command.end() || !it->second.is<bool>() || it->second.get<bool>();
+}
+
+// Handled at once, off main: these must not wait for a boot or a save.
+bool AtOnce(const std::string& name, const picojson::object& command)
+{
+  if (name == "bounds")
+  {
+    const auto x = Number(command, "x", -32768, 32767), y = Number(command, "y", -32768, 32767);
+    const auto w = Number(command, "w", 1, 16384), h = Number(command, "h", 1, 16384);
+    if (x && y && w && h)
+    {
+      const auto pack = [](int low, int high) {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(high)) << 32) | static_cast<uint32_t>(low);
+      };
+      ToWindow(WM_BOUNDS, pack(*x, *y), static_cast<LPARAM>(pack(*w, *h)));
+    }
+  }
+  else if (name == "focus" || name == "blur")
+    ToWindow(WM_KEYBOARD, name == "focus");
+  else if (name == "show")
+    ToWindow(WM_SHOW_GAME, On(command));
+  else if (name == "input")
+    s_input = On(command);
+  else if (name == "watch")
+    s_watching = On(command);
+  else if (name == "stop")
+    AskToStop();
+  else
+    return false;
+  return true;
+}
+
+void ReaderThread()
+{
+  const HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+  std::string line;
+  bool too_long = false;
+  char chunk[4096];
+  DWORD got = 0;
+  while (ReadFile(in, chunk, sizeof(chunk), &got, nullptr) && got > 0)
+  {
+    for (const char c : std::string_view(chunk, got))
+    {
+      if (c != '\n')
+      {
+        if (line.size() < LINE_MAX_BYTES)
+          line += c;
+        else
+          too_long = true;
+        continue;
+      }
+      picojson::value value;
+      if (!too_long && picojson::parse(value, line).empty() && value.is<picojson::object>())
+      {
+        const auto& command = value.get<picojson::object>();
+        if (!AtOnce(Text(command, "cmd"), command))
+        {
+          std::lock_guard guard(s_commands_lock);
+          s_commands.push(command);
+          Shell::Wake();
+        }
+      }
+      line.clear();
+      too_long = false;
+    }
+  }
+  AskToStop();  // the host closed its end, or is gone
+}
+
+// The pipe should say so, but a handle some other child of the host inherited would keep it open.
+void WatchHost()
+{
+  DWORD pid = 0;
+  GetWindowThreadProcessId(s_parent, &pid);
+  const HANDLE host = OpenProcess(SYNCHRONIZE, FALSE, pid);
+  if (!host)
+    return;
+  std::thread([host] {
+    WaitForSingleObject(host, INFINITE);
+    AskToStop();
+  }).detach();
+}
+
+// False: it has to wait for the game.
+bool Obey(const picojson::object& command, bool started)
+{
+  const std::string name = Text(command, "cmd");
+  const Engine::State state = Engine::Now();
+  if (name == "volume")
+  {
+    if (const auto volume = Number(command, "value", 0, 100))
+      Engine::Volume(*volume);
+  }
+  else if (name == "listen")
+    Engine::Listen(Text(command, "id"));
+  else if (name == "keys_reset")
+    Engine::ResetKeys();
+  else if (name == "set")
+    Engine::SetOption(Text(command, "id"), Text(command, "to"));
+  else if (name == "options_reset")
+    Engine::ResetOptions();
+  else if (name == "pause" || name == "resume" || name == "save" || name == "load")
+  {
+    if (!started)
+      return false;
+    if (name == "pause" && state == Engine::State::Running)
+    {
+      ToWindow(WM_SHOW_GAME, false);
+      Engine::Pause(true);
+      Say("paused");
+    }
+    else if (name == "resume" && state == Engine::State::Paused)
+    {
+      ToWindow(WM_SHOW_GAME, true);
+      Engine::Pause(false);
+      Say("resumed");
+    }
+    else if (const auto slot = Number(command, "slot", 1, SLOTS))
+      name == "save" ? Engine::Save(*slot) : Engine::Load(*slot);
+  }
+  return true;
+}
+
+void ObeyAll(bool started)
+{
+  std::queue<picojson::object> now, later;
+  {
+    std::lock_guard guard(s_commands_lock);
+    now.swap(s_commands);
+  }
+  for (; !now.empty(); now.pop())
+  {
+    if (!Obey(now.front(), started))
+      later.push(std::move(now.front()));
+  }
+  if (later.empty())
+    return;
+  // before what came in meanwhile
+  std::lock_guard guard(s_commands_lock);
+  for (; !s_commands.empty(); s_commands.pop())
+    later.push(std::move(s_commands.front()));
+  s_commands.swap(later);
+}
+
+// ---- main ----
+
+void MainLoop(bool with_game)
+{
+  auto next_alive = Clock::now();
+  std::optional<Clock::time_point> stopping;
+  bool started = false;
+  while (true)
+  {
+    const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(next_alive - Clock::now());
+    // often enough for a quick tap on the controller
+    WaitForSingleObject(s_wake, static_cast<DWORD>(std::clamp<long long>(wait.count(), 0, 15)));
+
+    if (s_resized.exchange(false))
+      Engine::Resized();
+    Engine::Poll();
+
+    const Engine::State state = Engine::Now();
+    if (with_game && state == Engine::State::Ended)
+      return;
+    if (with_game && !started && state == Engine::State::Running)
+    {
+      started = true;
+      ToWindow(WM_SHOW_GAME, true);
+      Say("started");
+    }
+    ObeyAll(started);
+
+    if (s_stop && !stopping)
+    {
+      if (!with_game)
+        return;
+      stopping = Clock::now();
+      // a paused game can't hear its power button
+      if (state == Engine::State::Paused)
+        Engine::Pause(false);
+      if (!Engine::PowerOff())
+        return;
+    }
+    if (stopping && Clock::now() - *stopping > POWER_OFF)
+      return;
+
+    if (Clock::now() >= next_alive)
+    {
+      next_alive = Clock::now() + std::chrono::seconds(1);
+      picojson::object alive = {{"ev", Json("alive")}};
+      if (started && state == Engine::State::Running && !stopping)
+        alive["speed"] = Json(Engine::Speed());
+      Say(std::move(alive));
+    }
+  }
+}
+
+std::string Utf8(const wchar_t* wide)
+{
+  const int size = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+  std::string out(static_cast<size_t>(std::max(size, 1)), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), size, nullptr, nullptr);
+  out.pop_back();  // its zero
+  return out;
+}
+
+struct Arguments
+{
+  std::string mode, parent, game, games;
+  Engine::Options options;
+};
+
+std::optional<Arguments> Read()
+{
+  int count = 0;
+  wchar_t** const words = CommandLineToArgvW(GetCommandLineW(), &count);
+  if (!words || count < 2)
+    return std::nullopt;
+  Arguments a;
+  a.mode = Utf8(words[1]);
+  for (int i = 2; i < count; ++i)
+  {
+    const std::string name = Utf8(words[i]);
+    if (name == "--silent")
+    {
+      a.options.silent = true;
+      continue;
+    }
+    if (++i == count)
+      return std::nullopt;
+    const std::string value = Utf8(words[i]);
+    if (name == "--parent")
+      a.parent = value;
+    else if (name == "--data")
+      a.options.data = value;
+    else if (name == "--game")
+      a.game = value;
+    else if (name == "--games")
+      a.games = value;
+    else if (name == "--set")
+      a.options.sets.push_back(value);
+    else
+      return std::nullopt;
+  }
+  LocalFree(words);
+  const bool right = a.mode == "play" ? !a.parent.empty() && !a.game.empty() :
+                     a.mode == "pad"  ? !a.parent.empty() :
+                                        a.mode == "list" && !a.games.empty();
+  // Without a folder of its own an emulator would take the person's.
+  if (!right || a.options.data.empty())
+    return std::nullopt;
+  return a;
+}
+
+int Play(const Arguments& arguments)
+{
+  s_parent = reinterpret_cast<HWND>(static_cast<uintptr_t>(strtoull(arguments.parent.c_str(), nullptr, 0)));
+  if (!IsWindow(s_parent))
+    return Shell::Fail("no_window", "the parent is no window"), 1;
+
+  const HANDLE made = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  std::thread window(WindowThread, made);
+  WaitForSingleObject(made, INFINITE);
+  CloseHandle(made);
+  if (!s_window)
+  {
+    window.join();
+    return Shell::Fail("no_window", "can't make the window"), 1;
+  }
+  WatchHost();
+  std::thread(ReaderThread).detach();
+
+  bool ok = false;
+  if (Engine::Open(arguments.options, s_window))
+  {
+    const bool with_game = arguments.mode == "play";
+    ok = !with_game || Engine::Boot(arguments.game);
+    if (ok)
+      MainLoop(with_game);
+    Engine::Close();
+  }
+
+  // To the thread, not the window: a parent that was killed took the window without a word.
+  PostThreadMessageW(GetThreadId(window.native_handle()), WM_QUIT, 0, 0);
+  window.join();
+  if (ok)
+    Say("ended");
+  return ok ? 0 : 1;
+}
+}  // namespace
+
+namespace Shell
+{
+// ponytail: a blocking write. The pipe holds a minute of these; a host that reads nothing that long is hung.
+void Say(picojson::object event)
+{
+  static std::mutex lock;
+  const std::string line = picojson::value(std::move(event)).serialize() + "\n";
+  std::lock_guard guard(lock);
+  DWORD written = 0;
+  // nobody there any more: `list` has no other way to find out
+  if (!WriteFile(s_out, line.data(), static_cast<DWORD>(line.size()), &written, nullptr))
+    AskToStop();
+}
+
+void Say(const char* event)
+{
+  Say({{"ev", Json(event)}});
+}
+
+void SayText(const char* event, const std::string& text)
+{
+  Say({{"ev", Json(event)}, {"text", Json(text)}});
+}
+
+bool Fail(const char* code, const std::string& text)
+{
+  Say({{"ev", Json("error")}, {"code", Json(code)}, {"text", Json(text)}});
+  return false;
+}
+
+void Wake()
+{
+  SetEvent(s_wake);
+}
+
+bool InFront()
+{
+  return s_parent && GetForegroundWindow() == GetAncestor(s_parent, GA_ROOT);
+}
+
+bool HasKeyboard()
+{
+  return s_keyboard;
+}
+
+bool InputOn()
+{
+  return s_input && !s_stop;
+}
+
+bool Stopping()
+{
+  return s_stop;
+}
+
+void Pressed(std::vector<std::string> buttons)
+{
+  static std::vector<std::string> before;
+  if (!s_watching)
+  {
+    before.clear();
+    return;
+  }
+  if (!InFront())
+    buttons.clear();
+  if (buttons == before)
+    return;
+  picojson::array names;
+  for (const std::string& b : buttons)
+    names.push_back(Json(b));
+  before = std::move(buttons);
+  Say({{"ev", Json("pad")}, {"pressed", picojson::value(names)}});
+}
+
+void SayOptions(const std::vector<Option>& options)
+{
+  picojson::array all;
+  for (const Option& o : options)
+  {
+    picojson::array choices;
+    for (const std::string& c : o.choices)
+      choices.push_back(Json(c));
+    all.push_back(picojson::value(picojson::object{
+        {"id", Json(o.id)}, {"choices", picojson::value(choices)}, {"set", Json(o.set)}}));
+  }
+  Say({{"ev", Json("options")}, {"options", picojson::value(all)}});
+}
+
+void MenuPressed()
+{
+  if (InFront())
+    Say({{"ev", Json("key")}, {"key", Json("menu")}});
+}
+}  // namespace Shell
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
+{
+  // Our lines have a handle of their own, and nothing else gets between them. (Reopening stdout
+  // closes the handle it had.)
+  DuplicateHandle(GetCurrentProcess(), GetStdHandle(STD_OUTPUT_HANDLE), GetCurrentProcess(), &s_out, 0,
+                  FALSE, DUPLICATE_SAME_ACCESS);
+  FILE* nothing = nullptr;
+  freopen_s(&nothing, "NUL", "w", stdout);
+  s_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+
+  picojson::array can;
+  for (const std::string& what : Engine::Can())
+    can.push_back(Json(what));
+  Say({{"ev", Json("hello")},
+       {"protocol", Json(PROTOCOL)},
+       {"player", Json(Engine::Name())},
+       {"version", Json(Engine::Version())},
+       {"commit", Json(Engine::Commit())},
+       {"can", picojson::value(can)},
+       {"players", Json(Engine::Players())}});
+
+  int result = 1;
+  if (const auto arguments = Read(); !arguments)
+    Shell::Fail("arguments", "see PLAYER.md");
+  else if (arguments->mode == "list")
+  {
+    Engine::List(arguments->options, arguments->games);
+    result = 0;
+  }
+  else
+    result = Play(*arguments);
+  // our detached threads still wait in the kernel: nothing left for them to clean up
+  ExitProcess(static_cast<UINT>(result));
+}

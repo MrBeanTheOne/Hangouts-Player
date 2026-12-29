@@ -1,0 +1,304 @@
+"""Checks a player against PLAYER.md with nothing to see or hear: its parent is a window that's never shown, its
+game an endless loop of ours, its sound goes nowhere.   python test/quiet.py [dolphin|stand-in]"""
+import ctypes as C, gc, json, os, queue, shutil, struct, subprocess, sys, tempfile, threading, time, winreg
+from ctypes import wintypes as W
+
+import psutil
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WHICH = sys.argv[1] if len(sys.argv) > 1 else "dolphin"
+EXE = os.path.join(ROOT, "out", WHICH, f"hangouts-player-{WHICH}.exe")
+HERE = tempfile.mkdtemp(prefix="player-")
+DATA, GAMES = os.path.join(HERE, "data ü"), os.path.join(HERE, "games é")
+LOOP = os.path.join(GAMES, "loop.dol" if WHICH == "dolphin" else "loop.standin")
+
+u = C.WinDLL("user32")
+PROC = C.WINFUNCTYPE(C.c_ssize_t, W.HWND, W.UINT, W.WPARAM, W.LPARAM)
+u.DefWindowProcW.restype, u.DefWindowProcW.argtypes = C.c_ssize_t, [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
+u.CreateWindowExW.restype = W.HWND
+u.CreateWindowExW.argtypes = [W.DWORD, W.LPCWSTR, W.LPCWSTR, W.DWORD] + [C.c_int] * 4 + [W.HWND, W.HMENU, W.HINSTANCE, W.LPVOID]
+u.SendMessageTimeoutW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM, W.UINT, W.UINT, C.POINTER(C.c_size_t)]
+u.GetWindowRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
+u.SetThreadDpiAwarenessContext.argtypes = [C.c_void_p]
+EACH = C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
+failed = 0
+
+
+class WNDCLASS(C.Structure):
+    _fields_ = [("style", W.UINT), ("proc", PROC), ("a", C.c_int), ("b", C.c_int), ("inst", W.HINSTANCE), ("icon", W.HICON),
+                ("cursor", W.HANDLE), ("brush", W.HBRUSH), ("menu", W.LPCWSTR), ("name", W.LPCWSTR)]
+
+
+class Parent:
+    """A top-level window that's never shown, on a thread that pumps."""
+    def __init__(self):
+        self.proc = PROC(lambda h, m, w, l: u.DefWindowProcW(h, m, w, l))
+        ready = threading.Event()
+
+        def run():
+            u.SetThreadDpiAwarenessContext(C.c_void_p(-4))
+            wc = WNDCLASS(proc=self.proc, name="QuietParent")
+            u.RegisterClassW(C.byref(wc))
+            self.hwnd = u.CreateWindowExW(0, "QuietParent", "", 0x00CF0000, 0, 0, 1280, 760, None, None, None, None)
+            ready.set()
+            msg = W.MSG()
+            while u.GetMessageW(C.byref(msg), None, 0, 0) > 0:
+                u.DispatchMessageW(C.byref(msg))
+        threading.Thread(target=run, daemon=True).start()
+        ready.wait()
+
+    def answers(self, ms=500):
+        return bool(u.SendMessageTimeoutW(self.hwnd, 0, 0, 0, 2, ms, C.byref(C.c_size_t())))
+
+    def children(self):
+        out = []
+        u.EnumChildWindows(W.HWND(self.hwnd), EACH(lambda h, _: out.append(h) or True), 0)
+        return out
+
+
+class Player:
+    pids = []
+
+    def __init__(self, *args, data=DATA, sets=()):
+        self.t0 = time.time()
+        self.p = subprocess.Popen([EXE, args[0], "--data", data, *map(str, args[1:]), "--silent", *[x for s in sets for x in ("--set", s)]],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
+        self.pids.append(self.p.pid)
+        self.q, self.seen = queue.Queue(), []
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        for line in self.p.stdout:
+            self.q.put(json.loads(line))
+        self.q.put({"ev": "eof"})
+
+    def tell(self, cmd, **more):
+        self.p.stdin.write(json.dumps({"cmd": cmd, **more}) + "\n")
+        self.p.stdin.flush()
+
+    def until(self, ev, secs=15, **has):
+        end = time.time() + secs
+        while (left := end - time.time()) > 0:
+            try:
+                e = self.q.get(timeout=left)
+            except queue.Empty:
+                break
+            self.seen.append(e)
+            if e["ev"] == ev and all(e.get(k) == v for k, v in has.items()):
+                return e
+            if e["ev"] == "eof":
+                break
+        raise AssertionError(f"no '{ev}'; it said {[e for e in self.seen if e['ev'] != 'alive']}, exit {self.p.poll()}")
+
+    def end(self):
+        self.tell("stop")
+        self.until("ended")
+        return self.p.wait(12)
+
+
+def play(parent, game=LOOP, **more):
+    return Player("play", "--parent", parent.hwnd, "--game", game, **more)
+
+
+def rect(hwnd):
+    r = W.RECT()
+    u.GetWindowRect(W.HWND(hwnd), C.byref(r))
+    return r.right - r.left, r.bottom - r.top
+
+
+def registry():
+    out = []
+    for path in (r"Software\Dolphin Emulator", r"Software\Classes\discord-455712169795780630"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as k:
+                n, v, _ = winreg.QueryInfoKey(k)
+                out.append((path, [winreg.EnumKey(k, i) for i in range(n)], [winreg.EnumValue(k, i) for i in range(v)]))
+        except FileNotFoundError:
+            out.append((path, None))
+    return out
+
+
+def check(name, ok, *notes):
+    global failed
+    failed += not ok
+    print(("ok   " if ok else "FAIL ") + name, *notes, flush=True)
+
+
+def make_games():
+    os.makedirs(os.path.join(GAMES, "deeper"))
+    if WHICH == "stand-in":
+        for name in ("loop", "crash", "freeze", "broken", "over", "slow", "deeper/wide"):
+            open(os.path.join(GAMES, name + ".standin"), "w").close()
+        return
+    # One instruction that branches to itself, at 0x80003100. Header as in Dolphin's DolReader.h.
+    code = struct.pack(">I", 0x48000000).ljust(32, b"\0")
+    header = struct.pack(">57I", *([0x100] + [0] * 17), *([0x80003100] + [0] * 17), *([len(code)] + [0] * 17), 0, 0, 0x80003100)
+    open(LOOP, "wb").write(header.ljust(0x100, b"\0") + code)
+    # files that only look like games
+    for i, (name, size) in enumerate((("empty.iso", 0), ("short.iso", 100), ("noise.iso", 3_000_000), ("noise.rvz", 200_000), ("noise.gcz", 200_000),
+                                      ("noise.wbfs", 200_000), ("noise.ciso", 200_000), ("noise.wia", 200_000), ("deeper/noise.gcm", 200_000))):
+        open(os.path.join(GAMES, name), "wb").write(__import__("random").Random(i).randbytes(size))
+    # the right first bytes, then noise
+    for name, magic in (("half.rvz", b"RVZ\x01"), ("half.wia", b"WIA\x01"), ("half.gcz", b"\x01\xc0\x0b\xb1"), ("half.ciso", b"CISO"), ("half.wbfs", b"WBFS")):
+        open(os.path.join(GAMES, name), "wb").write(magic + __import__("random").Random(name).randbytes(100_000))
+
+
+def basics(parent):
+    a = play(parent)
+    hello = a.until("hello")
+    check("says hello first", len(a.seen) == 1 and hello["protocol"] == 1 and hello["player"] == WHICH, hello)
+    a.tell("bounds", x=0, y=44, w=1280, h=716)
+    a.until("started")
+    check("starts", True, f"{(time.time() - a.t0) * 1000:.0f} ms")
+    s = [a.until("alive") for _ in range(4)][-1]
+    check("runs at full speed", 97 < s.get("speed", 0) < 103, s)
+    kids = parent.children()
+    check("one window, where it's told", len(kids) == 1 and rect(kids[0]) == (1280, 716), kids and rect(kids[0]))
+    a.tell("pause"), a.until("paused")
+    check("says it's alive while paused", "speed" not in [a.until("alive") for _ in range(2)][-1])
+    if "saves" in hello["can"]:
+        a.tell("load", slot=2)
+        check("an empty slot can't be loaded", a.until("loaded") == {"ev": "loaded", "slot": 2, "ok": False})
+        a.tell("save", slot=1)
+        saves = a.until("saved")
+        slots = [e for e in a.seen if e["ev"] == "saves"][-1]["slots"]
+        check("saves while paused", saves["ok"] and [x["slot"] for x in slots] == [1] and abs(slots[0]["at"] - time.time()) < 5, slots)
+        a.tell("resume"), a.until("resumed"), a.tell("load", slot=1)
+        check("and loads", a.until("loaded")["ok"])
+        a.tell("save", slot=4), a.tell("save", slot="1"), a.tell("save")
+    else:
+        a.tell("save", slot=1), a.tell("resume"), a.until("resumed")
+    a.tell("volume", value=40), a.tell("volume", value=400), a.tell("bounds", x=0, y=0, w=333, h=222), a.tell("nonsense")
+    a.p.stdin.write("not json\n[1]\n{}\n" + "x" * 9000 + "\n"), a.p.stdin.flush()
+    a.until("alive"), a.until("alive")
+    check("goes on after a resize and nonsense", rect(kids[0]) == (333, 222) and a.p.poll() is None and not any(e["ev"] == "error" for e in a.seen))
+    parent.answers()
+    ps = psutil.Process(a.p.pid)
+    ps.suspend()
+    a.tell("bounds", x=0, y=0, w=400, h=300)
+    time.sleep(1)
+    check("the parent answers while it hangs", parent.answers(1000))
+    ps.resume()
+    t = time.time()
+    check("stops when told", a.end() == 0, f"{(time.time() - t) * 1000:.0f} ms")
+    check("its window is gone", not parent.children())
+
+
+def ends(_):
+    parent = Parent()
+    b = play(parent, data=DATA + "2")
+    b.until("started")
+    t = time.time()
+    b.p.stdin.close()
+    check("ends when its stdin closes", b.p.wait(12) == 0, f"{(time.time() - t) * 1000:.0f} ms")
+    c = play(parent, data=DATA + "2")
+    c.until("started"), c.p.kill(), c.p.wait(5), time.sleep(0.3)
+    check("killed: the parent lives, no window left", parent.answers() and not parent.children())
+    d = play(parent, game=os.path.join(GAMES, "nothing.iso"), data=DATA + "2")
+    e = d.until("error")
+    check("a missing game is an error", e["code"] == "cant_open" and d.p.wait(12) == 1, e)
+    p = Player("pad", "--parent", parent.hwnd, data=DATA + "2")
+    name = p.until("controller")["name"]
+    p.tell("watch", on=True), p.until("alive"), p.until("alive")
+    check("without a game: looks for controllers and ends", p.end() == 0 and not any(e["ev"] == "started" for e in p.seen), "now:", name or "none")
+
+
+def keys(_):
+    parent = Parent()
+    p = Player("pad", "--parent", parent.hwnd, data=DATA + "3")
+    if "keys" not in p.until("hello")["can"]:
+        return p.end()
+    k = p.until("keys")["keys"]
+    check("says its keys", len(k) == 20 and all(x["key"] and x["name"] for x in k), ", ".join(f"{x['name']}={x['key']}" for x in k))
+    p.tell("listen", id="south"), p.tell("listen")
+    check("gives up listening", p.until("keys")["keys"] == k)
+    p.tell("keys_reset")
+    check("resets them", p.until("keys")["keys"] == k)
+    p.end()
+
+
+def options(_):
+    parent = Parent()
+    pad = lambda: Player("pad", "--parent", parent.hwnd, data=DATA + "5")
+    p = pad()
+    if "options" not in p.until("hello")["can"]:
+        return p.end()
+    first = p.until("options")["options"]
+    check("says the picture's settings", all(o["set"] in o["choices"] and len(o["choices"]) > 1 for o in first), first)
+    p.tell("set", id="sharpness", to="2x")
+    now = {o["id"]: o["set"] for o in p.until("options")["options"]}
+    p.tell("set", id="sharpness", to="9x"), p.tell("set", id="smell", to="on"), p.tell("set")
+    same = [{o["id"]: o["set"] for o in p.until("options")["options"]} for _ in range(3)]
+    check("sets one, and no nonsense", now["sharpness"] == "2x" and same == [now] * 3, now)
+    p.end()
+    p = pad()
+    kept = {o["id"]: o["set"] for o in p.until("options")["options"]}
+    p.tell("options_reset")
+    check("puts them back" if WHICH == "stand-in" else "keeps them, and puts them back", (WHICH == "stand-in" or kept == now) and p.until("options")["options"] == first)
+    p.end()
+
+
+def lists(_):
+    p = Player("list", "--games", GAMES, data=DATA + "4")
+    done = p.until("done", 60)
+    games = [e for e in p.seen if e["ev"] == "game"]
+    want = (0, 14) if WHICH == "dolphin" else (7, 0)
+    check("lists a folder of rubbish" if WHICH == "dolphin" else "lists its games", (done["games"], done["skipped"]) == want and p.p.wait(5) == 0 and len(games) == want[0],
+          done, f"{(time.time() - p.t0) * 1000:.0f} ms")
+    e = Player("list", "--games", os.path.join(HERE, "no such folder"), data=DATA + "4")
+    check("a folder that isn't there has no games", e.until("done")["games"] == 0)
+    n = Player("play", "--game", LOOP, data=DATA + "4")
+    check("refuses half its arguments", n.until("error")["code"] == "arguments" and n.p.wait(5) == 1)
+
+
+def stand_in(parent):
+    for name, want in (("crash", 0xC0000005), ("over", 0), ("broken", 1)):
+        p = play(parent, game=os.path.join(GAMES, name + ".standin"))
+        check(f"{name} does", (p.p.wait(10) & 0xFFFFFFFF) == want)
+    p = play(parent, game=os.path.join(GAMES, "freeze.standin"))
+    p.until("started"), time.sleep(5)
+    while not p.q.empty():
+        p.q.get()
+    time.sleep(2.5)
+    check("freeze does", p.q.empty() and p.p.poll() is None)
+    p.p.kill()
+
+
+def lane(n):
+    parent = Parent()
+    for _ in range(5):
+        r = play(parent, data=f"{DATA}lane{n}")
+        r.until("started")
+        times.append(time.time() - r.t0)
+        if r.end():
+            bad.append(r.p.returncode)
+        r.p.stdin.close()
+
+
+def together(*jobs):
+    def safe(job, arg):
+        try:
+            job(arg)
+        except Exception as e:
+            bad.append(e)
+            check(getattr(job, "__name__", "?"), False, repr(e)[:600])
+    threads = [threading.Thread(target=safe, args=j) for j in jobs]
+    [t.start() for t in threads], [t.join() for t in threads]
+
+
+times, bad = [], []
+make_games()
+before = registry()
+home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os.path.expanduser("~"), "Documents", "Dolphin Emulator")]
+had = [os.path.exists(h) for h in home]
+together((basics, Parent()), (ends, None), (keys, None), (options, None), (lists, None))
+if WHICH == "stand-in":
+    together((stand_in, Parent()))
+together(*[(lane, n) for n in range(4)])
+left = [p for p in Player.pids if psutil.pid_exists(p) and "hangouts-player" in psutil.Process(p).name()]
+check("20 starts and stops", len(times) == 20 and not left and not bad, bad, left, f"{min(times or [0]) * 1000:.0f} to {max(times or [0]) * 1000:.0f} ms, four at a time")
+check("the registry as before", registry() == before)
+check("no Dolphin folder made elsewhere", [os.path.exists(h) for h in home] == had)
+gc.collect()
+shutil.rmtree(HERE, ignore_errors=True)
+sys.exit(1 if failed else 0)

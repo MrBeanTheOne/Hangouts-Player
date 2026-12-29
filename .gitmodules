@@ -1,0 +1,5 @@
+[submodule "dolphin/upstream"]
+	path = dolphin/upstream
+	url = https://github.com/dolphin-emu/dolphin.git
+	shallow = true
+	ignore = dirty

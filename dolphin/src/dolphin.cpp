@@ -1,0 +1,875 @@
+// Copyright 2026 Hangouts
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// Dolphin behind engine.h: settings, controllers, saves, the list of games, and what the engine
+// asks its front end (Host_*). It changes nothing in how the consoles are emulated.
+
+#include "engine.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <thread>
+
+#include "AudioCommon/AudioCommon.h"
+#include "Common/Config/Config.h"
+#include "Common/FileUtil.h"
+#include "Common/IniFile.h"
+#include "Common/MsgHandler.h"
+#include "Common/StringUtil.h"
+#include "Common/WindowSystemInfo.h"
+#include "Core/Boot/Boot.h"
+#include "Core/BootManager.h"
+#include "Core/Config/GraphicsSettings.h"
+#include "Core/Config/MainSettings.h"
+#include "Core/Config/WiimoteSettings.h"
+#include "Core/ConfigManager.h"
+#include "Core/Core.h"
+#include "Core/HW/GCPad.h"
+#include "Core/HW/Wiimote.h"
+#include "Core/Host.h"
+#include "Core/State.h"
+#include "Core/System.h"
+#include "Core/TitleDatabase.h"
+#include "DiscIO/Enums.h"
+#include "InputCommon/ControllerEmu/ControllerEmu.h"
+#include "InputCommon/ControllerInterface/ControllerInterface.h"
+#include "InputCommon/InputConfig.h"
+#include "UICommon/CommandLineParse.h"
+#include "UICommon/GameFile.h"
+#include "UICommon/UICommon.h"
+#include "VideoCommon/PerformanceMetrics.h"
+#include "VideoCommon/Present.h"
+#include "VideoCommon/VideoBackendBase.h"
+#include "VideoCommon/VideoConfig.h"
+
+#include <OptionParser.h>
+
+#include "commit.h"
+#include "shell.h"
+
+// (dinput.h has them, and wants to be told which version it is)
+#define DIRECTINPUT_VERSION 0x0800
+#include <dinput.h>
+
+using Shell::Json;
+
+namespace
+{
+// Dolphin's own release, and ours on top of it. A saved state belongs to a Dolphin release.
+constexpr const char* DOLPHIN = "2612";
+constexpr const char* OURS = "1";
+
+constexpr int SLOTS = 3;
+
+WindowSystemInfo s_wsi;
+std::optional<Common::EventHook> s_state_hook, s_devices_hook;
+std::atomic<bool> s_ended = false;
+std::atomic<bool> s_devices_changed = true;
+bool s_booted = false;
+bool s_ran = false;
+
+// ---- the controller and the keyboard ----
+
+// What a GameCube controller has: the id of the button that plays it, Dolphin's name for it, what
+// the console calls it, and the key it starts with.
+struct Control
+{
+  const char* id;
+  const char* path;
+  const char* name;
+  const char* key;
+};
+constexpr Control CONTROLS[] = {
+    {"south", "Buttons/A", "A", "X"},
+    {"east", "Buttons/B", "B", "Z"},
+    {"west", "Buttons/X", "X", "C"},
+    {"north", "Buttons/Y", "Y", "S"},
+    {"right_shoulder", "Buttons/Z", "Z", "D"},
+    {"start", "Buttons/Start", "Start", "RETURN"},
+    {"left_trigger", "Triggers/L", "L", "Q"},
+    {"right_trigger", "Triggers/R", "R", "W"},
+    {"left_up", "Main Stick/Up", "Stick up", "UP"},
+    {"left_down", "Main Stick/Down", "Stick down", "DOWN"},
+    {"left_left", "Main Stick/Left", "Stick left", "LEFT"},
+    {"left_right", "Main Stick/Right", "Stick right", "RIGHT"},
+    {"right_up", "C-Stick/Up", "C-Stick up", "I"},
+    {"right_down", "C-Stick/Down", "C-Stick down", "K"},
+    {"right_left", "C-Stick/Left", "C-Stick left", "J"},
+    {"right_right", "C-Stick/Right", "C-Stick right", "L"},
+    {"up", "D-Pad/Up", "Cross up", "T"},
+    {"down", "D-Pad/Down", "Cross down", "G"},
+    {"left", "D-Pad/Left", "Cross left", "F"},
+    {"right", "D-Pad/Right", "Cross right", "H"},
+};
+constexpr size_t CONTROL_COUNT = std::size(CONTROLS);
+
+// SDL's names for a gamepad's buttons, as Dolphin gives them, and ours.
+constexpr std::pair<const char*, const char*> PAD_NAMES[] = {
+    {"Button S", "south"},       {"Button E", "east"},          {"Button W", "west"},
+    {"Button N", "north"},       {"Pad N", "up"},               {"Pad S", "down"},
+    {"Pad W", "left"},           {"Pad E", "right"},            {"Left Y+", "left_up"},
+    {"Left Y-", "left_down"},    {"Left X-", "left_left"},      {"Left X+", "left_right"},
+    {"Right Y+", "right_up"},    {"Right Y-", "right_down"},    {"Right X-", "right_left"},
+    {"Right X+", "right_right"}, {"Shoulder L", "left_shoulder"}, {"Shoulder R", "right_shoulder"},
+    {"Trigger L", "left_trigger"}, {"Trigger R", "right_trigger"}, {"Thumb L", "left_stick"},
+    {"Thumb R", "right_stick"},  {"Start", "start"},            {"Back", "menu"},
+};
+
+constexpr const char* KEYBOARD = "DInput/0/Keyboard Mouse";
+
+constexpr struct
+{
+  BYTE code;
+  const char* name;
+} KEY_CODES[] = {
+#include "InputCommon/ControllerInterface/DInput/NamedKeys.h"  // NOLINT
+};
+
+std::shared_ptr<ciface::Core::Device> s_pad;
+std::string s_pad_name;  // as Dolphin calls the device; "" for none
+std::string s_keys[CONTROL_COUNT];
+bool s_with_keyboard = false;
+std::string s_listening;  // for this button's key
+bool s_listen_ready = false;  // every key was up since
+
+std::string KeysFile()
+{
+  return File::GetUserPath(D_CONFIG_IDX) + "Keys.ini";
+}
+
+// What's on the person's own keyboard: Dolphin names keys by where they are on an American one.
+std::string Label(const std::string& key)
+{
+  constexpr std::pair<const char*, const char*> WORDS[] = {
+      {"UP", "Up"},           {"DOWN", "Down"},         {"LEFT", "Left"},       {"RIGHT", "Right"},
+      {"RETURN", "Enter"},    {"SPACE", "Space"},       {"TAB", "Tab"},         {"BACK", "Backspace"},
+      {"LSHIFT", "Left Shift"}, {"RSHIFT", "Right Shift"}, {"LCONTROL", "Left Ctrl"},
+      {"RCONTROL", "Right Ctrl"}, {"LMENU", "Alt"},     {"RMENU", "Right Alt"}, {"CAPITAL", "Caps Lock"},
+      {"PRIOR", "Page Up"},   {"NEXT", "Page Down"},    {"HOME", "Home"},       {"END", "End"},
+      {"INSERT", "Insert"},   {"DELETE", "Delete"},     {"NUMPADENTER", "Numpad Enter"},
+  };
+  const auto* const word = std::ranges::find(WORDS, key, [](const auto& w) { return w.first; });
+  if (word != std::end(WORDS))
+    return word->second;
+  if (key.starts_with("NUMPAD"))
+    return "Numpad " + key.substr(6);
+  for (const auto& known : KEY_CODES)
+  {
+    if (key != known.name)
+      continue;
+    // the character it types, without its accent (a dead key has the top bit set)
+    const UINT virtual_key = MapVirtualKeyW(known.code & 0x7F, MAPVK_VSC_TO_VK);
+    const wchar_t types = static_cast<wchar_t>(MapVirtualKeyW(virtual_key, MAPVK_VK_TO_CHAR) & 0xFFFF);
+    return types > L' ' && !(known.code & 0x80) ? WStringToUTF8(std::wstring_view(&types, 1)) : key;
+  }
+  return "";
+}
+
+void SayKeys()
+{
+  picojson::array keys;
+  for (size_t i = 0; i < CONTROL_COUNT; ++i)
+  {
+    keys.push_back(picojson::value(picojson::object{{"id", Json(CONTROLS[i].id)},
+                                                    {"name", Json(CONTROLS[i].name)},
+                                                    {"key", Json(Label(s_keys[i]))}}));
+  }
+  Shell::Say({{"ev", Json("keys")}, {"keys", picojson::value(keys)}});
+}
+
+void LoadKeys()
+{
+  Common::IniFile file;
+  file.Load(KeysFile());
+  const auto* const section = file.GetOrCreateSection("Keys");
+  for (size_t i = 0; i < CONTROL_COUNT; ++i)
+    section->Get(CONTROLS[i].id, &s_keys[i], CONTROLS[i].key);
+}
+
+void SaveKeys()
+{
+  Common::IniFile file;
+  auto* const section = file.GetOrCreateSection("Keys");
+  for (size_t i = 0; i < CONTROL_COUNT; ++i)
+    section->Set(CONTROLS[i].id, s_keys[i]);
+  file.Save(KeysFile());
+}
+
+// Player 1's controller: the gamepad with the mapping Dolphin ships for any of them, and beside it
+// the keyboard while the game has that. Both at once, so there's nothing to switch.
+void MapControls()
+{
+  Common::IniFile stock;
+  Common::IniFile::Section* map = stock.GetOrCreateSection("Profile");
+  if (!s_pad_name.empty())
+  {
+    stock.Load(File::GetSysDirectory() + "Profiles/GCPad/SDL Gamepad.ini");
+    map = stock.GetOrCreateSection("Profile");
+  }
+  s_with_keyboard = Shell::HasKeyboard();
+  if (s_with_keyboard)
+  {
+    for (size_t i = 0; i < CONTROL_COUNT; ++i)
+    {
+      if (s_keys[i].empty())
+        continue;
+      const std::string key = fmt::format("`{}:{}`", KEYBOARD, s_keys[i]);
+      const std::string path = CONTROLS[i].path;
+      for (const std::string& where : {path, path + "-Analog"})
+      {
+        if (where != path && !path.starts_with("Triggers/"))
+          continue;
+        std::string on_pad;
+        map->Get(where, &on_pad);
+        map->Set(where, on_pad.empty() ? key : on_pad + " | " + key);
+      }
+    }
+  }
+  auto* const controller = Pad::GetConfig()->GetController(0);
+  controller->LoadConfig(map);
+  controller->SetDefaultDevice(s_pad_name.empty() ? KEYBOARD : s_pad_name);
+  controller->UpdateReferences(g_controller_interface);
+}
+
+// The first gamepad there is.
+void FindPad()
+{
+  const std::string before = s_pad_name;
+  s_pad = nullptr;
+  s_pad_name.clear();
+  for (const std::string& name : g_controller_interface.GetAllDeviceStrings())
+  {
+    ciface::Core::DeviceQualifier which;
+    which.FromString(name);
+    const auto device = g_controller_interface.FindDevice(which);
+    // (every gamepad SDL knows has this one, whatever is printed on it)
+    if (which.source != "SDL" || !device || !device->FindInput("Button S"))
+      continue;
+    s_pad = device;
+    s_pad_name = name;
+    break;
+  }
+  static bool said = false;
+  if (!std::exchange(said, true) || before != s_pad_name)
+    Shell::Say({{"ev", Json("controller")}, {"name", Json(s_pad ? s_pad->GetName() : "")}});
+  MapControls();
+}
+
+void ReadPad()
+{
+  static bool menu_was = false;
+  std::vector<std::string> pressed;
+  bool menu = false;
+  if (s_pad)
+  {
+    for (const auto* const input : s_pad->Inputs())
+    {
+      if (!input->IsDetectable() || !(input->GetState() > 0.5))
+        continue;
+      const std::string name = input->GetName();
+      const auto* const known = std::ranges::find(PAD_NAMES, name, [](const auto& p) { return p.first; });
+      if (known == std::end(PAD_NAMES))
+        continue;
+      pressed.emplace_back(known->second);
+      menu |= pressed.back() == "menu";
+    }
+  }
+  // View, Create or minus: nothing on a GameCube controller is there, so it's Hangouts'. Never
+  // together with the small one on the right: a thumb across both holds the big one between them,
+  // and Windows opens its task view.
+  if (menu && !menu_was)
+    Shell::MenuPressed();
+  menu_was = menu;
+  Shell::Pressed(std::move(pressed));
+}
+
+void ListenForKey()
+{
+  if (s_listening.empty())
+    return;
+  ciface::Core::DeviceQualifier which;
+  which.FromString(KEYBOARD);
+  const auto keyboard = g_controller_interface.FindDevice(which);
+  if (!keyboard || !Shell::InFront())
+    return;
+  std::string down;
+  for (const auto& key : KEY_CODES)
+  {
+    const auto* const input = keyboard->FindInput(key.name);
+    if (input && input->GetState() > 0.5)
+    {
+      down = key.name;
+      break;
+    }
+  }
+  // not the one that pressed "change" and is still held
+  if (down.empty() || !s_listen_ready)
+  {
+    s_listen_ready |= down.empty();
+    return;
+  }
+  // Escape and F11 stay Hangouts'
+  if (down != "ESCAPE" && down != "F11")
+  {
+    for (size_t i = 0; i < CONTROL_COUNT; ++i)
+    {
+      if (s_listening == CONTROLS[i].id)
+        s_keys[i] = down;
+      else if (s_keys[i] == down)
+        s_keys[i].clear();  // one key, one button
+    }
+    SaveKeys();
+    MapControls();
+  }
+  s_listening.clear();
+  SayKeys();
+}
+
+// ---- the picture ----
+
+struct Choice
+{
+  const char* name;
+  int value;
+};
+// Settings of Dolphin's own, by PLAYER.md's names.
+struct PictureOption
+{
+  const char* id;
+  std::vector<Choice> choices;
+  const char* normal;
+  void (*apply)(int);
+};
+const PictureOption PICTURE[] = {
+    // (0: as many times the console's own size as the window needs)
+    {"sharpness",
+     {{"1x", 1}, {"2x", 2}, {"3x", 3}, {"4x", 4}, {"fit", 0}},
+     "fit",
+     [](int v) { Config::SetBase(Config::GFX_EFB_SCALE, v); }},
+    {"edges",
+     {{"off", 1}, {"2x", 2}, {"4x", 4}, {"8x", 8}},
+     "off",
+     [](int v) { Config::SetBase(Config::GFX_MSAA, static_cast<u32>(v)); }},
+    {"distance",
+     {{"off", static_cast<int>(AnisotropicFilteringMode::Default)},
+      {"on", static_cast<int>(AnisotropicFilteringMode::Force16x)}},
+     "off",
+     [](int v) {
+       Config::SetBase(Config::GFX_ENHANCE_MAX_ANISOTROPY, static_cast<AnisotropicFilteringMode>(v));
+     }},
+    {"shape",
+     {{"auto", static_cast<int>(AspectMode::Auto)},
+      {"4:3", static_cast<int>(AspectMode::ForceStandard)},
+      {"16:9", static_cast<int>(AspectMode::ForceWide)},
+      {"fill", static_cast<int>(AspectMode::Stretch)}},
+     "auto",
+     [](int v) { Config::SetBase(Config::GFX_ASPECT_RATIO, static_cast<AspectMode>(v)); }},
+};
+std::vector<Shell::Option> s_options;
+
+std::string PictureFile()
+{
+  return File::GetUserPath(D_CONFIG_IDX) + "Picture.ini";
+}
+
+void ApplyPicture()
+{
+  const Config::ConfigChangeCallbackGuard all_at_once;
+  for (const Shell::Option& option : s_options)
+  {
+    const auto& ours = *std::ranges::find(PICTURE, option.id, &PictureOption::id);
+    const auto choice = std::ranges::find(ours.choices, option.set, &Choice::name);
+    ours.apply(choice->value);
+  }
+}
+
+// What this graphics card can do, and what's been set before.
+void LoadPicture()
+{
+  VideoBackendBase::PopulateBackendInfo(s_wsi);
+  Common::IniFile file;
+  file.Load(PictureFile());
+  const auto* const section = file.GetOrCreateSection("Picture");
+  for (const PictureOption& ours : PICTURE)
+  {
+    Shell::Option option{ours.id, {}, ours.normal};
+    for (const Choice& c : ours.choices)
+    {
+      if (std::string_view(ours.id) != "edges" ||
+          std::ranges::contains(g_backend_info.AAModes, static_cast<u32>(c.value)))
+      {
+        option.choices.emplace_back(c.name);
+      }
+    }
+    std::string kept;
+    if (section->Get(ours.id, &kept) && std::ranges::contains(option.choices, kept))
+      option.set = kept;
+    if (option.choices.size() > 1)
+      s_options.push_back(std::move(option));
+  }
+  ApplyPicture();
+}
+
+void PictureChanged()
+{
+  Common::IniFile file;
+  auto* const section = file.GetOrCreateSection("Picture");
+  for (const Shell::Option& option : s_options)
+    section->Set(option.id, option.set);
+  file.Save(PictureFile());
+  ApplyPicture();
+  Shell::SayOptions(s_options);
+}
+
+// ---- saved states ----
+
+std::thread s_saver;
+std::atomic<bool> s_load_done = false;
+int s_loading = 0;  // the slot, while one is being loaded
+
+// As Dolphin's State.cpp names them.
+std::filesystem::path SlotFile(int slot)
+{
+  return StringToPath(fmt::format("{}{}.s{:02d}", File::GetUserPath(D_STATESAVES_IDX),
+                                  SConfig::GetInstance().GetGameID(), slot));
+}
+
+s64 SavedAt(const std::filesystem::path& file)
+{
+  std::error_code error;
+  const auto time = std::filesystem::last_write_time(file, error);
+  if (error)
+    return 0;
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::clock_cast<std::chrono::system_clock>(time).time_since_epoch())
+      .count();
+}
+
+void SaySaves()
+{
+  picojson::array slots;
+  for (int slot = 1; slot <= SLOTS; ++slot)
+  {
+    if (const s64 at = SavedAt(SlotFile(slot)))
+    {
+      slots.push_back(picojson::value(
+          picojson::object{{"slot", Json(slot)}, {"at", Json(static_cast<double>(at / 1000))}}));
+    }
+  }
+  Shell::Say({{"ev", Json("saves")}, {"slots", picojson::value(slots)}});
+}
+
+void SaySlot(const char* event, int slot, bool ok)
+{
+  Shell::Say({{"ev", Json(event)}, {"slot", Json(slot)}, {"ok", Json(ok)}});
+}
+
+// ---- settings ----
+
+bool OpenFolder(const Engine::Options& options)
+{
+  std::error_code error;
+  std::filesystem::create_directories(StringToPath(options.data), error);
+  if (error)
+    return Shell::Fail("data_folder", error.message());
+
+  // before anything can want to show a message box
+  Common::RegisterMsgAlertHandler([](const char*, const char* text, bool, Common::MsgType) {
+    Shell::SayText("note", text);
+    return true;  // a question ("ignore and go on?") is answered yes
+  });
+
+  std::string folder = options.data;
+  std::ranges::replace(folder, '\\', '/');
+  if (!folder.ends_with('/'))
+    folder += '/';
+  // Always one of our own: without it Dolphin takes the person's, and writes the registry.
+  UICommon::SetUserDirectory(folder);
+  // Another release of Dolphin can't load them: then the slots are empty, and don't just fail.
+  File::SetUserPath(D_STATESAVES_IDX, fmt::format("{}StateSaves-{}/", folder, DOLPHIN));
+  UICommon::CreateDirectories();  // or saving fails without a word
+
+  std::vector<std::string> words = {"player"};
+  for (const std::string& set : options.sets)
+  {
+    words.emplace_back("-C");
+    words.push_back(set);
+  }
+  const auto parser = CommandLineParse::CreateParser(CommandLineParse::ParserOptions::OmitGUIOptions);
+  CommandLineParse::ParseArguments(parser.get(), words);
+
+  UICommon::Init();
+  Config::SetBase(Config::MAIN_OSD_MESSAGES, false);
+  if (options.silent)
+    Config::SetCurrent(Config::MAIN_AUDIO_BACKEND, std::string(BACKEND_NULLSOUND));
+  // No Wii Remote: the one Dolphin makes up is on the keyboard and the mouse, so a click on the
+  // picture would press its A.
+  for (int i = 0; i < 4; ++i)
+    Config::SetBase(Config::GetInfoForWiimoteSource(i), WiimoteSource::None);
+  return true;
+}
+
+void KeepAwake(bool on)
+{
+  // somebody with a controller touches neither mouse nor keyboard
+  SetThreadExecutionState(ES_CONTINUOUS | (on ? ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED : 0));
+}
+
+Core::System& System()
+{
+  return Core::System::GetInstance();
+}
+}  // namespace
+
+namespace Engine
+{
+const char* Name()
+{
+  return "dolphin";
+}
+
+std::string Version()
+{
+  return fmt::format("{}.{}", DOLPHIN, OURS);
+}
+
+std::string Commit()
+{
+  return PLAYER_COMMIT;
+}
+
+std::vector<std::string> Can()
+{
+  return {"saves", "keys", "options"};
+}
+
+int Players()
+{
+  return 1;
+}
+
+void List(const Options& options, const std::string& folder)
+{
+  if (!OpenFolder(options))
+    return;
+  const Core::TitleDatabase titles;
+  constexpr std::string_view KINDS[] = {".iso",  ".gcm", ".gcz", ".ciso", ".rvz",
+                                        ".wbfs", ".wia", ".tgc", ".nfs"};
+  int games = 0, skipped = 0;
+  std::error_code error;
+  auto at = std::filesystem::recursive_directory_iterator(
+      StringToPath(folder), std::filesystem::directory_options::skip_permission_denied, error);
+  // (a folder that can't be read ends this one, not the program)
+  for (; !error && at != std::filesystem::end(at) && !Shell::Stopping(); at.increment(error))
+  {
+    std::error_code no;
+    if (!at->is_regular_file(no))
+      continue;
+    std::string kind = PathToString(at->path().extension());
+    Common::ToLower(&kind);
+    if (std::ranges::find(KINDS, kind) == std::end(KINDS))
+      continue;
+    const UICommon::GameFile game(PathToString(at->path()));
+    if (!game.IsValid())
+    {
+      ++skipped;
+      continue;
+    }
+    ++games;
+    const auto region = [&]() -> std::string {
+      switch (game.GetRegion())
+      {
+      case DiscIO::Region::NTSC_J:
+        return "Japan";
+      case DiscIO::Region::NTSC_U:
+        return "America";
+      case DiscIO::Region::PAL:
+        return "Europe";
+      case DiscIO::Region::NTSC_K:
+        return "Korea";
+      default:
+        return "";
+      }
+    }();
+    Shell::Say({{"ev", Json("game")},
+                {"file", Json(PathToString(at->path()))},
+                {"id", Json(game.GetGameID())},
+                {"name", Json(game.GetName(titles))},
+                {"system", Json(DiscIO::IsWii(game.GetPlatform()) ? "Wii" : "GameCube")},
+                {"region", Json(region)},
+                {"revision", Json(game.GetRevision())},
+                {"disc", Json(game.GetDiscNumber() + 1)},
+                {"discs", Json(game.IsTwoDiscGame() ? 2 : 1)},
+                {"bytes", Json(static_cast<double>(game.GetFileSize()))}});
+  }
+  Shell::Say({{"ev", Json("done")}, {"games", Json(games)}, {"skipped", Json(skipped)}});
+}
+
+bool Open(const Options& options, HWND window)
+{
+  if (!OpenFolder(options))
+    return false;
+  s_wsi.type = WindowSystemType::Windows;
+  s_wsi.render_window = window;
+  s_wsi.render_surface = window;
+  LoadPicture();
+  Shell::SayOptions(s_options);
+  LoadKeys();
+  UICommon::InitControllers(s_wsi);
+  s_devices_hook = g_controller_interface.RegisterDevicesChangedCallback([] {
+    s_devices_changed = true;
+    Shell::Wake();
+  });
+  SayKeys();
+  return true;
+}
+
+bool Boot(const std::string& game)
+{
+  auto boot = BootParameters::GenerateFromFile(game);
+  if (!boot)
+    return Shell::Fail("cant_open", "Dolphin doesn't know this file");
+  s_state_hook = Core::AddOnStateChangedCallback([](const Core::State state) {
+    if (state == Core::State::Uninitialized)
+      s_ended = true;
+    Shell::Wake();
+  });
+  ::State::SetOnAfterLoadCallback([] {
+    s_load_done = true;
+    Shell::Wake();
+  });
+  if (!BootManager::BootCore(System(), std::move(boot), s_wsi))
+    return Shell::Fail("cant_start", "Dolphin can't boot this game");
+  s_booted = true;
+  KeepAwake(true);
+  return true;
+}
+
+State Now()
+{
+  if (s_ended)
+    return State::Ended;
+  switch (Core::GetState(System()))
+  {
+  case Core::State::Running:
+    return State::Running;
+  case Core::State::Paused:
+    return State::Paused;
+  default:
+    return State::Starting;
+  }
+}
+
+double Speed()
+{
+  return System().GetPerfMetrics().GetSpeed() * 100;
+}
+
+void Poll()
+{
+  Core::HostDispatchJobs(System());
+  const State now = Now();
+  if (!s_ran && now == State::Running)
+  {
+    s_ran = true;
+    // booting loaded the controllers' settings from the file, over ours
+    s_devices_changed = true;
+    SaySaves();
+  }
+  if (s_devices_changed.exchange(false))
+    FindPad();
+  else if (s_with_keyboard != Shell::HasKeyboard())
+    MapControls();
+  // the running game reads the controllers itself
+  if (now != State::Running)
+    g_controller_interface.UpdateInput();
+  ReadPad();
+  ListenForKey();
+  if (s_loading && s_load_done.exchange(false))
+    SaySlot("loaded", std::exchange(s_loading, 0), true);
+}
+
+void Pause(bool on)
+{
+  Core::SetState(System(), on ? Core::State::Paused : Core::State::Running);
+  KeepAwake(!on);
+}
+
+void Volume(int percent)
+{
+  Config::SetBase(Config::MAIN_AUDIO_VOLUME, percent);
+  AudioCommon::UpdateSoundStream(System());
+}
+
+void Save(int slot)
+{
+  if (s_saver.joinable())
+    s_saver.join();
+  const auto file = SlotFile(slot);
+  const s64 before = SavedAt(file);
+  ::State::Save(System(), static_cast<u32>(slot));
+  // Dolphin writes it on a thread of its own, and this waits for that.
+  s_saver = std::thread([slot, file, before] {
+    ::State::GetUnixTimeOfSlot(static_cast<u32>(slot));
+    const bool ok = SavedAt(file) > before;
+    SaySaves();
+    SaySlot("saved", slot, ok);
+  });
+}
+
+void Load(int slot)
+{
+  if (s_saver.joinable())
+    s_saver.join();
+  if (!SavedAt(SlotFile(slot)))
+    return SaySlot("loaded", slot, false);
+  s_loading = slot;
+  s_load_done = false;
+  ::State::Load(System(), static_cast<u32>(slot));
+}
+
+void Listen(const std::string& id)
+{
+  const bool known = std::ranges::any_of(CONTROLS, [&](const Control& c) { return id == c.id; });
+  if (!known && !std::exchange(s_listening, "").empty())
+    SayKeys();
+  if (!known)
+    return;
+  s_listening = id;
+  s_listen_ready = false;
+}
+
+void ResetKeys()
+{
+  for (size_t i = 0; i < CONTROL_COUNT; ++i)
+    s_keys[i] = CONTROLS[i].key;
+  SaveKeys();
+  MapControls();
+  SayKeys();
+}
+
+void SetOption(const std::string& id, const std::string& choice)
+{
+  for (Shell::Option& option : s_options)
+  {
+    if (option.id == id && std::ranges::contains(option.choices, choice))
+      option.set = choice;
+  }
+  PictureChanged();
+}
+
+void ResetOptions()
+{
+  for (Shell::Option& option : s_options)
+    option.set = std::ranges::find(PICTURE, option.id, &PictureOption::id)->normal;
+  PictureChanged();
+}
+
+void Resized()
+{
+  if (g_presenter)
+    g_presenter->ResizeSurface();
+}
+
+bool PowerOff()
+{
+  return UICommon::TriggerSTMPowerEvent();
+}
+
+void Close()
+{
+  if (s_saver.joinable())
+    s_saver.join();
+  if (s_booted)
+  {
+    Core::Stop(System());
+    Core::Shutdown(System());
+    KeepAwake(false);
+  }
+  s_state_hook.reset();
+  s_devices_hook.reset();
+  s_pad = nullptr;
+  UICommon::ShutdownControllers();
+  UICommon::Shutdown();
+}
+}  // namespace Engine
+
+// ---- what the engine asks its front end ----
+
+std::vector<std::string> Host_GetPreferredLocales()
+{
+  return {};
+}
+void Host_PPCSymbolsChanged()
+{
+}
+void Host_PPCBreakpointsChanged()
+{
+}
+bool Host_UIBlocksControllerState()
+{
+  return !Shell::InputOn();
+}
+void Host_Message(const HostMessageID id)
+{
+  if (id == HostMessageID::WMUserStop)
+    s_ended = true;
+  Shell::Wake();
+}
+void Host_UpdateTitle(const std::string&)
+{
+}
+void Host_UpdateDisasmDialog()
+{
+}
+void Host_JitCacheInvalidation()
+{
+}
+void Host_JitProfileDataWiped()
+{
+}
+void Host_RequestRenderWindowSize(int width, int height)
+{
+  Shell::Say({{"ev", Json("shape")}, {"w", Json(width)}, {"h", Json(height)}});
+}
+// The game hears the controller while Hangouts' window is in front, whichever part of it has the
+// keyboard. The keyboard it hears only while it has it (MapControls).
+bool Host_RendererHasFocus()
+{
+  return Shell::InFront();
+}
+bool Host_RendererHasFullFocus()
+{
+  return Shell::InFront();
+}
+bool Host_RendererIsFullscreen()
+{
+  return false;
+}
+bool Host_TASInputHasFocus()
+{
+  return false;
+}
+void Host_YieldToUI()
+{
+}
+void Host_TitleChanged()
+{
+}
+void Host_UpdateDiscordClientID(const std::string&)
+{
+}
+bool Host_UpdateDiscordPresenceRaw(const std::string&, const std::string&, const std::string&,
+                                   const std::string&, const std::string&, const std::string&,
+                                   const int64_t, const int64_t, const int, const int)
+{
+  return false;
+}
+std::unique_ptr<GBAHostInterface> Host_CreateGBAHost(std::weak_ptr<HW::GBA::Core>)
+{
+  return nullptr;
+}

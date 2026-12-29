@@ -1,0 +1,122 @@
+# A player for Arcade: what it's told and what it says (protocol 1)
+
+Arcade plays games with **players**: programs of their own, one for each emulator, that put their picture into a window of Hangouts. This page is all the two know about each other. Hangouts knows nothing of what's inside a player, and a new emulator is a new program written against this page.
+
+- Names in here are neutral. No emulator's or console's own words in a message, except as text to show.
+- Both sides ignore what they don't know: a message, a field, a word in a list. So things can be added without a new protocol number. The number goes up only when something here changes its meaning.
+
+## Starting one
+Arguments go to the program as they are, never through a shell. Paths may hold any character Windows allows.
+
+| To | Arguments |
+|---|---|
+| play a game | `play --parent <window> --data <folder> --game <file>` |
+| watch the controller, without a game | `pad --parent <window> --data <folder>` |
+| list the games in a folder | `list --data <folder> --games <folder>` |
+
+- `--parent`: Hangouts' window, as a number. The player makes a child window in it, hidden until the game shows.
+- `--data`: the player's own folder: its settings, its saves, whatever it keeps. It makes the folder if it's missing, and writes nowhere else: no registry, no folder of the same emulator the person may have.
+- `--silent` (tests): opens no sound device.
+
+One process is one game. It ends with the game.
+
+## The pipe
+One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin, events (`ev`) on its stdout. A line that can't be read is skipped. The player's stderr is nobody's.
+
+**When its stdin closes, or the program that owns the parent window ends, the player ends.**
+
+## What it says
+| Event | When |
+|---|---|
+| `{"ev":"hello","protocol":1,"player":"dolphin","version":"2612.1","commit":"1a2b3c4","can":["saves","keys","options"],"players":1}` | First, always, before anything slow. `can` below. `players`: how many can play on this PC. `commit`: the source it was built from |
+| `{"ev":"controller","name":"Xbox Series X Controller"}` | Soon after the start, and when one comes or goes. `""`: none |
+| `{"ev":"pad","pressed":["south","left_up"]}` | The buttons that are down, at each change, after `watch`. Empty while Hangouts isn't in front |
+| `{"ev":"keys","keys":[{"id":"south","name":"A","key":"X"}]}` | Soon after the start, and after `listen` or `keys_reset`. `name`: what the console calls it. `key`: what's on the person's keyboard, `""` for none |
+| `{"ev":"saves","slots":[{"slot":1,"at":1767031234}]}` | Soon after the start, and after a save. Only the slots with something in them; `at` in Unix seconds |
+| `{"ev":"options","options":[{"id":"sharpness","choices":["1x","2x","fit"],"set":"fit"}]}` | The picture's settings this player has on this PC, soon after the start and after `set` or `options_reset` |
+| `{"ev":"shape","w":832,"h":456}` | The picture's own size, at each change. Give it a box of that shape; else it adds black bars itself |
+| `{"ev":"started"}` | The game runs and its picture shows |
+| `{"ev":"alive","speed":100}` | Every second, from soon after the start. `speed` in %, and only while the game runs |
+| `{"ev":"paused"}`, `{"ev":"resumed"}` | After `pause` and `resume` |
+| `{"ev":"saved","slot":1,"ok":true}`, `{"ev":"loaded","slot":1,"ok":true}` | After `save` and `load` |
+| `{"ev":"focus","on":true}` | The game has the keyboard, or has lost it |
+| `{"ev":"key","key":"escape"}` | One of Hangouts' keys was pressed while the game had the keyboard: `escape`, `f11`. Or `menu`: the controller's left small button (View, Create, minus), at any time |
+| `{"ev":"note","text":"..."}` | Something the emulator would have shown in a message box. For the log |
+| `{"ev":"error","code":"cant_open","text":"..."}` | It can't go on, and ends. Hangouts has its own words for each code; `text` is for the log |
+| `{"ev":"ended"}` | The last one. The game is over, by itself or after `stop` |
+
+**`can`:**
+- `saves`: `save` and `load`, slots 1 to 3
+- `keys`: playing with the keyboard, and changing its keys
+- `options`: the picture's settings, below
+- `rooms`: playing with others over the network (not described yet)
+
+**Error codes:** `arguments`, `no_window`, `data_folder`, `cant_open` (no game, a broken one, or not one of its own), `cant_start`.
+
+**Exit codes:** 0 after `ended`, 1 after `error`, 3 when it had to cut itself off. Anything else, and any end without `ended` or `error`, is a crash.
+
+## What it's told
+At any time, also before `started`:
+
+| Command | |
+|---|---|
+| `{"cmd":"bounds","x":0,"y":44,"w":1280,"h":720}` | Where the picture goes: physical pixels in the parent's client area |
+| `{"cmd":"show","on":false}` | The picture away, or back. The game goes on |
+| `{"cmd":"focus"}`, `{"cmd":"blur"}` | The keyboard to the game, and back to the parent |
+| `{"cmd":"input","on":false}` | The game hears no controller and no key until `on` |
+| `{"cmd":"watch","on":true}` | Say `pad` |
+| `{"cmd":"volume","value":30}` | 0 to 100 |
+| `{"cmd":"listen","id":"south"}` | The next key pressed is this button's from now on. Answered by `keys`. Escape, or `listen` without an `id`, leaves everything as it was. (The key reaches Hangouts too, if that has the keyboard) |
+| `{"cmd":"keys_reset"}` | The keys as they came |
+| `{"cmd":"set","id":"sharpness","to":"2x"}` | One of the picture's settings, for all games from now on. Answered by `options` |
+| `{"cmd":"options_reset"}` | All of them as they came |
+| `{"cmd":"stop"}` | End the game properly |
+
+These wait for `started`:
+
+| Command | |
+|---|---|
+| `{"cmd":"pause"}`, `{"cmd":"resume"}` | Pausing hides the picture too, resuming shows it |
+| `{"cmd":"save","slot":1}`, `{"cmd":"load","slot":1}` | Also while paused |
+
+## Buttons, by where they are
+`south`, `east`, `west`, `north`: the four on the right. `up`, `down`, `left`, `right`: the cross. `left_up`, `left_down`, `left_left`, `left_right` and `right_up`...: the two sticks. `left_shoulder`, `right_shoulder`, `left_trigger`, `right_trigger`. `start` and `menu`: the small ones right and left of the middle. `left_stick`, `right_stick`: the sticks pressed.
+
+`keys` uses the same ids for what the console has. A console's button that sits nowhere on a common controller gets the id of the one that plays it.
+
+## The picture's settings
+A player says only what it has, and only the choices this PC can do. They count for all its games, it keeps them itself, and a running game shows a change at once. They can be set without a game too (`pad`).
+
+| `id` | | `choices` |
+|---|---|---|
+| `sharpness` | How finely the picture is drawn | `1x` (as the console did), `2x`, `3x`, `4x`, `fit` (as the window needs) |
+| `edges` | Smooth edges | `off`, `2x`, `4x`, `8x` |
+| `distance` | Clear in the distance | `off`, `on` |
+| `shape` | The picture's shape | `auto` (as the game wants), `4:3`, `16:9`, `fill` (stretched over all of its box: give it all the room there is) |
+
+An option or a choice Hangouts doesn't know isn't shown.
+
+## The keyboard
+- **The game hears the keyboard only while it has it** (`focus`), so a key pressed in Hangouts never plays. It hears the controller while Hangouts' window is in front.
+- A click on the picture gives the game the keyboard. A click elsewhere doesn't take it back by itself: Hangouts says `blur`.
+- After `started` the game has the keyboard only once Hangouts says `focus`.
+- **When a player is gone, Windows gives the keyboard to nobody.** Hangouts takes it, and only once the process has ended: taking it from the window of a hung one waits for that one.
+
+## Listing games
+`{"ev":"hello",...}`, then a line for each game as it's found, then `done`. Folders in the folder are looked through too.
+
+`{"ev":"game","file":"D:\\Games\\x.iso","id":"ABCD01","name":"Harbour Racers","system":"Wii","region":"Europe","revision":0,"disc":1,"discs":1,"bytes":4699979776}`
+
+`{"ev":"done","games":12,"skipped":3}`
+
+- `id`: the same for every copy of the same release. `system`, `region`: text to show, `""` if unknown. `skipped`: files that looked like games by their name and weren't.
+- Hangouts may end the process at any time and keep what it has.
+
+## Times
+| | |
+|---|---|
+| `hello` | within 15 s of the start (the first start of a new program can be slow: virus scanners) |
+| Silence after the first `alive` | 5 s without any line: it's hung. Hangouts ends the process |
+| After `stop` | the player cuts itself off after 10 s; Hangouts ends it after 12 s |
+
+A player never makes Hangouts wait. And its window has a thread of its own that does nothing but answer Windows: a child window shares its keyboard and mouse queue with the parent, so a blocked thread there would block Hangouts.
