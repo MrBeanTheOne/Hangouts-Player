@@ -389,6 +389,14 @@ def lists(_):
     want = (0, 15) if WHICH == "dolphin" else (7, 0)
     check("lists a folder of rubbish" if WHICH == "dolphin" else "lists its games", (done["games"], done["skipped"]) == want and p.p.wait(5) == 0 and len(games) == want[0],
           done, f"{(time.time() - p.t0) * 1000:.0f} ms")
+    if WHICH == "dolphin":  # a GameCube disc with nothing on it, not even a name
+        nameless = os.path.join(HERE, "nameless é")
+        os.makedirs(nameless)
+        open(os.path.join(nameless, "My own game.iso"), "wb").write(b"XXXE01".ljust(0x1C, b"\0") + struct.pack(">I", 0xC2339F3D) + bytes(0x100000))
+        o = Player("list", "--games", nameless, data=DATA + "4")
+        o.until("done")
+        check("a game without a name is called by its file, not its path", [(e["name"], e["file"]) for e in o.seen if e["ev"] == "game"] ==
+              [("My own game", os.path.join(nameless, "My own game.iso"))], [e.get("name") for e in o.seen if e["ev"] == "game"])
     e = Player("list", "--games", os.path.join(HERE, "no such folder"), data=DATA + "4")
     check("a folder that isn't there has no games", e.until("done")["games"] == 0)
     w = Player("list", "--games", os.environ["SystemRoot"], data=DATA + "4")

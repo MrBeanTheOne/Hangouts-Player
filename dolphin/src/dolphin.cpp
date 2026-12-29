@@ -713,18 +713,47 @@ Core::System& System()
 // ---- where it sounds ----
 
 std::string s_output;  // as asked, "" for Windows' default
-std::chrono::steady_clock::time_point s_output_again;
+std::optional<std::string> s_output_said;
+
+void SayOutput(bool always)
+{
+  const CubebStream* const sound = CubebStream::s_current;  // null with `--silent`
+  const std::string on = !sound ? s_output : sound->IsLost() ? "none" : sound->GetDevice();
+  if (always || on != s_output_said)
+    Shell::Say({{"ev", Json("output")}, {"on", Json(on)}});
+  s_output_said = on;
+}
 
 // Once a game runs. A device that isn't there gives the default.
 void PlayOn(const std::string& device)
 {
-  CubebStream* const sound = CubebStream::s_current;  // null with `--silent`, or if no device could be opened
+  CubebStream* const sound = CubebStream::s_current;
   const auto there = [&](const std::string& id) {
     return (!sound->IsLost() && sound->GetDevice() == id) || sound->SetDevice(id);
   };
   if (sound && !there(device))
     there("");
-  Shell::Say({{"ev", Json("output")}, {"on", Json(sound ? sound->GetDevice() : device)}});
+  SayOutput(true);
+}
+
+// Its device can go in the middle of a game. Windows' default does for it, and with none there either, whatever comes.
+void WatchOutput(Engine::State now)
+{
+  using Clock = std::chrono::steady_clock;
+  static u32 calls = 0;
+  static Clock::time_point heard, again;
+  CubebStream* const sound = CubebStream::s_current;
+  const auto time = Clock::now();
+  if (!sound || now != Engine::State::Running || sound->GetCalls() != std::exchange(calls, sound->GetCalls()))
+    heard = time;
+  const bool ended = time - heard > std::chrono::seconds(1);  // without a word: then that device may still do
+  if (!sound || time < again || !(sound->IsLost() || ended))
+    return;
+  if (sound->IsLost() || !sound->SetDevice(sound->GetDevice()))
+    sound->SetDevice("");
+  heard = time;
+  again = time + std::chrono::seconds(2);
+  SayOutput(false);
 }
 }  // namespace
 
@@ -778,7 +807,9 @@ bool List(const Options& options, const std::string& folder)
     Common::ToLower(&kind);
     if (std::ranges::find(KINDS, kind) == std::end(KINDS))
       continue;
-    const auto read = ReadInTime(PathToString(at->path()), stuck);
+    std::string path = PathToString(at->path());
+    std::ranges::replace(path, '\\', '/');  // or a game without a name is called by all of it
+    const auto read = ReadInTime(path, stuck);
     if (!read)
     {
       ++skipped;
@@ -806,10 +837,13 @@ bool List(const Options& options, const std::string& folder)
         return "";
       }
     }();
+    std::string name = game.GetName(titles);
+    if (name == PathToString(at->path().filename()))  // it has none
+      name = PathToString(at->path().stem());
     Shell::Say({{"ev", Json("game")},
                 {"file", Json(PathToString(at->path()))},
                 {"id", Json(game.GetGameID())},
-                {"name", Json(game.GetName(titles))},
+                {"name", Json(name)},
                 {"system", Json(DiscIO::IsWii(game.GetPlatform()) ? "Wii" : "GameCube")},
                 {"region", Json(region)},
                 {"revision", Json(game.GetRevision())},
@@ -900,13 +934,8 @@ void Poll()
     SayPicture();
     PlayOn(s_output);
   }
-  // Its device is gone. Windows' default does for it, and with none there either: look again now and then.
-  if (s_ran && (now == State::Running || now == State::Paused) && std::chrono::steady_clock::now() > s_output_again)
-  {
-    s_output_again = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-    if (CubebStream* const sound = CubebStream::s_current; sound && sound->IsLost())
-      PlayOn("");
-  }
+  if (s_ran && (now == State::Running || now == State::Paused))
+    WatchOutput(now);
   if (s_devices_changed.exchange(false))
     FindPad();
   else if (s_with_keyboard != Shell::HasKeyboard())
@@ -925,6 +954,9 @@ void Poll()
 
 void Pause(bool on)
 {
+  // cubeb misses it when Windows gets another default while the sound stands still
+  if (CubebStream* const sound = CubebStream::s_current; !on && sound && !sound->IsLost() && sound->GetDevice().empty())
+    sound->SetDevice("");
   Core::SetState(System(), on ? Core::State::Paused : Core::State::Running);
   s_speed_from = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
   KeepAwake(!on);

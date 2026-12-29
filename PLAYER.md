@@ -37,7 +37,7 @@ One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin
 | `{"ev":"options","options":[{"id":"sharpness","choices":["1x","2x","fit"],"set":"fit"}]}` | The picture's settings this player has on this PC, soon after the start and after `set` or `options_reset`. Once more when a game runs: without the ones that game doesn't allow |
 | `{"ev":"shape","w":832,"h":456}` | The picture's own size, at each change. Give it a box of that shape; else it adds black bars itself |
 | `{"ev":"started"}` | The game runs and its picture shows |
-| `{"ev":"output","on":"{0.0.0.00000000}.{1a2b...}"}` | Where the game sounds: when it begins to run, after the command `output`, and when that changes by itself. `""`: on Windows' default. So `""` after another device was asked for means: that one isn't there, or can't be opened |
+| `{"ev":"output","on":"{0.0.0.00000000}.{1a2b...}"}` | Where the game sounds: when it begins to run, after the command `output`, and when that changes by itself. `""`: on Windows' default. So `""` after another device was asked for means: that one isn't there, or can't be opened. `"none"`: nowhere, there's no output at all; it looks for one by itself |
 | `{"ev":"alive","speed":100}` | Every second, from soon after the start. `speed` in %, and only while the game runs |
 | `{"ev":"paused"}`, `{"ev":"resumed"}` | After `pause` and `resume` |
 | `{"ev":"saved","slot":1,"ok":true}`, `{"ev":"loaded","slot":1,"ok":true}` | After `save` and `load`. Not `ok`: the slot is empty or damaged, and the game goes on where it was |

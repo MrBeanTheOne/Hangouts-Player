@@ -227,7 +227,7 @@ void Volume(int)
 }
 void Output(const std::string& device)
 {
-  s_output = device.starts_with("gone") ? "" : device;
+  s_output = device.starts_with("gone") ? "" : device.starts_with("none") ? "none" : device;
   if (s_state == State::Running || s_state == State::Paused)
     Shell::Say({{"ev", Json("output")}, {"on", Json(s_output)}});
 }

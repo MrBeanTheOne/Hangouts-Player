@@ -1,6 +1,16 @@
 --- a/Source/Core/AudioCommon/CubebStream.cpp
 +++ b/Source/Core/AudioCommon/CubebStream.cpp
-@@ -33,6 +33,8 @@ long CubebStream::DataCallback(cubeb_stream* stream, void* user_data, const void
+@@ -21,7 +21,8 @@ constexpr u32 BUFFER_SAMPLES = 512;
+ long CubebStream::DataCallback(cubeb_stream* stream, void* user_data, const void* /*input_buffer*/,
+                                void* output_buffer, long num_frames)
+ {
+-  const auto* const self = static_cast<CubebStream*>(user_data);
++  auto* const self = static_cast<CubebStream*>(user_data);
++  ++self->m_calls;
+ 
+   if (self->m_stereo)
+     self->m_mixer->Mix(static_cast<short*>(output_buffer), num_frames);
+@@ -33,6 +34,8 @@ long CubebStream::DataCallback(cubeb_stream* stream, void* user_data, const void
  
  void CubebStream::StateCallback(cubeb_stream* stream, void* user_data, cubeb_state state)
  {
@@ -9,12 +19,17 @@
  }
  
  long CubebStream::WiimoteDataCallback(cubeb_stream* stream, void* user_data,
-@@ -76,6 +78,70 @@ CubebStream::CubebStream()
+@@ -76,6 +79,75 @@ CubebStream::CubebStream()
      = default;
  #endif
  
 +bool CubebStream::OpenOutput(const std::string& id)
 +{
++  if (!m_ctx)
++    m_ctx = CubebUtils::GetContext();  // (there's none without any device)
++  if (!m_ctx)
++    return false;
++
 +  const cubeb_devid device = id.empty() ? nullptr : CubebUtils::GetOutputDeviceById(id);
 +  if (!id.empty() && !device)
 +    return false;
@@ -70,7 +85,7 @@
 +    return false;
 +  m_work_queue.PushBlocking([this, &id, &return_value] {
 +#endif
-+    return_value = m_ctx && OpenOutput(id);
++    return_value = OpenOutput(id);
 +#ifdef _WIN32
 +  });
 +#endif
@@ -80,10 +95,19 @@
  bool CubebStream::Init()
  {
    bool return_value = false;
-@@ -89,31 +155,9 @@ bool CubebStream::Init()
-     if (m_ctx)
+@@ -85,36 +157,12 @@ bool CubebStream::Init()
+     return false;
+   m_work_queue.PushBlocking([this, &return_value] {
+ #endif
+-    m_ctx = CubebUtils::GetContext();
+-    if (m_ctx)
++    m_stereo = !Config::ShouldUseDPL2Decoder();
++    return_value = OpenOutput(s_first_device) || OpenOutput("");
++    m_lost = !return_value;
++    s_current = this;
++    if (return_value)
      {
-       m_stereo = !Config::ShouldUseDPL2Decoder();
+-      m_stereo = !Config::ShouldUseDPL2Decoder();
 -
 -      cubeb_stream_params params{};
 -      params.rate = m_mixer->GetSampleRate();
@@ -109,21 +133,33 @@
 -          cubeb_stream_init(m_ctx.get(), &m_stream, "Dolphin Audio Output", nullptr, nullptr,
 -                            nullptr, &params, std::max(BUFFER_SAMPLES, minimum_latency),
 -                            DataCallback, StateCallback, this) == CUBEB_OK;
-+      return_value = OpenOutput(s_first_device) || OpenOutput("");
-+      if (return_value)
-+        s_current = this;
- 
+-
        // Create per-wiimote streams for audio routing (Wii games only, when enabled)
        if (return_value && Core::System::GetInstance().IsWii() &&
-@@ -218,6 +262,7 @@ bool CubebStream::SetRunning(bool running)
+           Config::Get(Config::MAIN_WIIMOTE_AUDIO_ROUTING_ENABLED))
+@@ -206,7 +254,7 @@ bool CubebStream::Init()
+   });
+ #endif
+ 
+-  return return_value;
++  return true;  // without a device it's silent, until SetDevice finds one
+ }
+ 
+ bool CubebStream::SetRunning(bool running)
+@@ -218,9 +266,11 @@ bool CubebStream::SetRunning(bool running)
      return false;
    m_work_queue.PushBlocking([this, running, &return_value] {
  #endif
 +    m_running = running;
      if (running)
      {
-       return_value = cubeb_stream_start(m_stream) == CUBEB_OK;
-@@ -255,6 +300,7 @@ bool CubebStream::SetRunning(bool running)
+-      return_value = cubeb_stream_start(m_stream) == CUBEB_OK;
++      // cubeb aborts the program over a stream whose device is gone. OpenOutput starts the next one.
++      return_value = m_lost || cubeb_stream_start(m_stream) == CUBEB_OK;
+       for (auto& ws : m_wiimote_streams)
+       {
+         if (ws)
+@@ -255,6 +305,7 @@ bool CubebStream::SetRunning(bool running)
  
  CubebStream::~CubebStream()
  {
@@ -131,7 +167,7 @@
  #ifdef _WIN32
    m_work_queue.PushBlocking([this] {
  #endif
-@@ -297,6 +343,7 @@ void CubebStream::SetVolume(int volume)
+@@ -297,6 +348,7 @@ void CubebStream::SetVolume(int volume)
      return;
    m_work_queue.PushBlocking([this, volume] {
  #endif
@@ -151,7 +187,7 @@
  #include <vector>
  
  #include "AudioCommon/SoundStream.h"
-@@ -33,7 +35,23 @@ public:
+@@ -33,7 +35,26 @@ public:
    void SetVolume(int) override;
    static bool IsValid() { return true; }
  
@@ -160,8 +196,10 @@
 +  bool SetDevice(const std::string& id);
 +  static inline std::string s_first_device;  // for Init. If it can't be opened, that takes the default
 +  static inline std::atomic<CubebStream*> s_current = nullptr;  // the one that sounds, if any
-+  // The device it was on is gone. It's silent until SetDevice.
++  // The device it was on is gone, or there was none. It's silent until SetDevice.
 +  bool IsLost() const { return m_lost; }
++  // Goes up while it sounds. cubeb can end without saying so.
++  u32 GetCalls() const { return m_calls; }
 +  // The one it's on, empty for the default.
 +  const std::string& GetDevice() const { return m_device; }
 +
@@ -169,6 +207,7 @@
 +  bool OpenOutput(const std::string& id);  // on the work queue
 +  std::string m_device;
 +  std::atomic<bool> m_lost = false;
++  std::atomic<u32> m_calls = 0;
 +  bool m_running = false;
 +  int m_volume = 100;
 +
