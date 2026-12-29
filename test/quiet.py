@@ -1,6 +1,6 @@
 """Checks a player against PLAYER.md with nothing to see or hear: its parent is a window that's never shown, its
 game an endless loop of ours, its sound goes nowhere.   python test/quiet.py [dolphin|stand-in]"""
-import ctypes as C, gc, json, os, queue, shutil, struct, subprocess, sys, tempfile, threading, time, winreg
+import ctypes as C, gc, json, os, queue, shutil, socket, struct, subprocess, sys, tempfile, threading, time, winreg
 from ctypes import wintypes as W
 
 import psutil
@@ -161,6 +161,74 @@ def make_games():
     open(os.path.join(GAMES, "endless.iso"), "wb").write(endless)
 
 
+def wii_program(port):
+    """A Wii program that connects to a port of this PC, and then switches the console off."""
+    lis, ori, li = (lambda r, v: 0x3C000000 | r << 21 | v), (lambda r, v: 0x60000000 | r << 21 | r << 16 | v), (lambda r, v: 0x38000000 | r << 21 | v)
+    stw, lwz = (lambda r, d, a: 0x90000000 | r << 21 | a << 16 | d), (lambda r, d, a: 0x80000000 | r << 21 | a << 16 | d)
+    base, size = 0x80010000, 0x400
+    # What it asks the console's system for, 0x20 bytes each: command, answer, file, then its own.
+    ask = lambda n: base + 0x200 + 0x20 * n
+    texts, args = base + 0x300, base + 0x340
+    words = lambda *w: struct.pack(f">{len(w)}I", *w)
+    phys = lambda a: a & 0x3FFFFFFF
+    asks = [words(1, 0, 0, phys(texts), 0),                         # open /dev/net/ip/top
+            words(6, 0, 0, 15, phys(args), 12, 0, 0),               # a socket: internet, stream
+            words(6, 0, 0, 4, phys(args) + 0x10, 0x24, 0, 0),       # connect it
+            words(1, 0, 0, phys(texts) + 0x20, 0),                  # open /dev/stm/immediate
+            words(6, 0, 0, 0x2003, phys(args) + 0x40, 32, phys(args) + 0x60, 32)]  # switch off
+    # whose answer goes where before the next one
+    then = {0: (ask(1) + 8, ask(2) + 8), 1: (args + 0x10,), 3: (ask(4) + 8,)}
+    code = [lis(31, 0xCD00)]
+    for n in range(len(asks)):
+        code += [lis(3, phys(ask(n)) >> 16), ori(3, ask(n) & 0xFFFF), stw(3, 0, 31), li(4, 1), stw(4, 4, 31),
+                 lis(5, ask(n) >> 16), ori(5, ask(n) & 0xFFFF),
+                 li(4, 6), stw(4, 4, 31), lis(4, 0x4000), stw(4, 0x30, 31), lwz(6, 0, 5), 0x2C060008, 0x4082FFE8]  # until it's answered
+        code.append(lwz(6, 4, 5))
+        for to in then.get(n, ()):
+            code += [lis(7, to >> 16), ori(7, to & 0xFFFF), stw(6, 0, 7)]
+    code += [0x48000000, 0x7C73FBA6]  # stay here; and (never reached) what Dolphin knows a Wii program by
+    image = bytearray(size)
+    image[0:len(code) * 4] = words(*code)
+    for n, a in enumerate(asks):
+        image[ask(n) - base:ask(n) - base + len(a)] = a
+    for at, text in (0, b"/dev/net/ip/top"), (0x20, b"/dev/stm/immediate"):
+        image[0x300 + at:0x300 + at + len(text)] = text
+    image[0x340:0x34C], image[0x350:0x360] = words(2, 1, 0), words(0, 1, 0x08020000 | port, 0x7F000001)
+    header = struct.pack(">57I", *([0x100] + [0] * 17), *([base] + [0] * 17), *([size] + [0] * 17), 0, 0, base)
+    return header.ljust(0x100, b"\0") + image
+
+
+def network(parent):
+    """No game gets to the network. That this one went all the way shows in its end: it switches the console off."""
+    if WHICH != "dolphin":
+        return
+    with socket.create_server(("127.0.0.1", 0)) as port:
+        game = os.path.join(HERE, "network.dol")
+        open(game, "wb").write(wii_program(port.getsockname()[1]))
+        p = play(parent, game=game, data=DATA + "7")
+        p.until("ended", 20)
+        port.settimeout(0.5)
+        try:
+            port.accept()[0].close()
+            came = True
+        except TimeoutError:
+            came = False
+    check("a game doesn't get to the network", not came and p.p.wait(12) == 0)
+
+
+def rights(pid):
+    """How much a program may change: 0x2000 as people do, 0x1000 next to nothing."""
+    k, a = C.WinDLL("kernel32", use_last_error=True), C.WinDLL("advapi32", use_last_error=True)
+    k.OpenProcess.restype, k.OpenProcess.argtypes, k.CloseHandle.argtypes = W.HANDLE, [W.DWORD, W.BOOL, W.DWORD], [W.HANDLE]
+    a.OpenProcessToken.argtypes = [W.HANDLE, W.DWORD, C.POINTER(W.HANDLE)]
+    a.GetTokenInformation.argtypes = [W.HANDLE, C.c_int, C.c_void_p, W.DWORD, C.POINTER(W.DWORD)]
+    process, token, got = k.OpenProcess(0x1000, False, pid), W.HANDLE(), W.DWORD()
+    label = (C.c_uint32 * 32)()
+    ok = a.OpenProcessToken(process, 8, C.byref(token)) and a.GetTokenInformation(token, 25, label, C.sizeof(label), C.byref(got))
+    k.CloseHandle(token), k.CloseHandle(process)
+    return label[got.value // 4 - 1] if ok else None  # the last number of the id at its end
+
+
 def basics(parent):
     a = play(parent)
     hello = a.until("hello")
@@ -280,9 +348,13 @@ def saves(_):
         p.tell("save", slot=1 + i % 3)
         said.append(p.until("saved")["ok"])
     check("60 saves while paused, on two cores", all(said), f"{said.count(False)} said they failed")
+    speeds = []
+    for pause in (0.2, 0.6):
+        p.tell("resume"), p.until("resumed"), speeds.append(p.until("alive")["speed"]), time.sleep(1)
+        p.tell("pause"), p.until("paused"), time.sleep(pause)
     p.tell("resume"), p.until("resumed"), time.sleep(3), p.tell("load", slot=1), p.until("loaded")
-    speeds = [p.until("alive").get("speed") for _ in range(3)]
-    check("the speed makes sense after a load", all(s is not None and 50 < s < 150 for s in speeds), speeds)
+    speeds += [p.until("alive")["speed"] for _ in range(3)]
+    check("the speed makes sense after a pause and a load", all(90 < s < 110 for s in speeds), [round(s) for s in speeds])
     p.end()
 
 
@@ -309,6 +381,9 @@ def options(_):
 
 def lists(_):
     p = Player("list", "--games", GAMES, data=DATA + "4")
+    if WHICH == "dolphin":
+        time.sleep(1.5)  # (one of the files keeps it busy for 3 s)
+        check("reads the games with hardly any rights", rights(p.p.pid) == 0x1000 and p.p.poll() is None, rights(p.p.pid))
     done = p.until("done", 60)
     games = [e for e in p.seen if e["ev"] == "game"]
     want = (0, 15) if WHICH == "dolphin" else (7, 0)
@@ -367,7 +442,7 @@ make_games()
 before = registry()
 home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os.path.expanduser("~"), "Documents", "Dolphin Emulator")]
 had = [os.path.exists(h) for h in home]
-together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None))
+together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()))
 if WHICH == "stand-in":
     together((stand_in, Parent()))
 together(*[(lane, n) for n in range(4)])

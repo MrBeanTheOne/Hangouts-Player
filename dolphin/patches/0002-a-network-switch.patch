@@ -1,0 +1,55 @@
+--- a/Source/Core/Common/HttpRequest.cpp
++++ b/Source/Core/Common/HttpRequest.cpp
+@@ -293,6 +293,9 @@ HttpRequest::Response HttpRequest::Impl::Fetch(const std::string& url, Method me
+                                                size_t size, AllowedReturnCodes codes,
+                                                std::span<Multiform> multiform)
+ {
++  if (!g_network_allowed)
++    return {};
++
+   m_response_headers.clear();
+   curl_easy_setopt(m_curl.get(), CURLOPT_POST, method == Method::POST);
+   curl_easy_setopt(m_curl.get(), CURLOPT_URL, url.c_str());
+--- a/Source/Core/Common/HttpRequest.h
++++ b/Source/Core/Common/HttpRequest.h
+@@ -17,6 +17,9 @@
+ 
+ namespace Common
+ {
++// Hangouts: whether this program uses the network at all, for the game or for itself. Set before a game starts.
++inline bool g_network_allowed = false;
++
+ class HttpRequest final
+ {
+ public:
+--- a/Source/Core/Core/IOS/Network/IP/Top.cpp
++++ b/Source/Core/Core/IOS/Network/IP/Top.cpp
+@@ -21,6 +21,7 @@
+ 
+ #include "Common/Assert.h"
+ #include "Common/CommonTypes.h"
++#include "Common/HttpRequest.h"
+ #include "Common/Logging/Log.h"
+ #include "Common/Network.h"
+ #include "Common/ScopeGuard.h"
+@@ -477,7 +478,8 @@ static DefaultInterface GetSystemDefaultInterfaceOrFallback()
+ 
+ std::optional<IPCReply> NetIPTopDevice::IOCtl(const IOCtlRequest& request)
+ {
+-  if (Core::WantsDeterminism())
++  // (as in NetPlay: no socket is made and no name looked up)
++  if (Core::WantsDeterminism() || !Common::g_network_allowed)
+   {
+     return IPCReply(IPC_EACCES);
+   }
+@@ -1301,7 +1303,9 @@ IPCReply NetIPTopDevice::HandleGetAddressInfoRequest(const IOCtlVRequest& reques
+   }
+ 
+   addrinfo* result = nullptr;
+-  int ret = getaddrinfo(pNodeName, pServiceName, hints_valid ? &hints : nullptr, &result);
++  int ret = Common::g_network_allowed ?
++                getaddrinfo(pNodeName, pServiceName, hints_valid ? &hints : nullptr, &result) :
++                EAI_FAIL;
+   if (ret == 0)
+   {
+     u32 addr = request.io_vectors[0].address;

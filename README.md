@@ -30,4 +30,4 @@ With Python 3 and `psutil`: `python test\quiet.py dolphin`.
 A folder beside `dolphin` with its own build script and licence, that implements `shell/engine.h` and speaks `PLAYER.md`.
 
 ## Licence
-Everything in here is under the GNU General Public License, version 2 or later (`LICENSE`). The emulators have their own, which go with them.
+What's written here is under the GNU General Public License, version 2 or later (`LICENSE`). **A built player as a whole can come under more than that:** the one with Dolphin goes out under version 3, because of a library in it. Each has a folder of licences beside its program.

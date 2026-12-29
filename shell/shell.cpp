@@ -271,6 +271,8 @@ bool Obey(const picojson::object& command, bool started)
     if (const auto volume = Number(command, "value", 0, 100))
       Engine::Volume(*volume);
   }
+  else if (name == "output")
+    Engine::Output(Text(command, "to"));
   else if (name == "listen")
     Engine::Listen(Text(command, "id"));
   else if (name == "keys_reset")
@@ -413,6 +415,8 @@ std::optional<Arguments> Read()
       a.parent = value;
     else if (name == "--data")
       a.options.data = value;
+    else if (name == "--output")
+      a.options.output = value;
     else if (name == "--game")
       a.game = value;
     else if (name == "--games")

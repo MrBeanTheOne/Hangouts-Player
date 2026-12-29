@@ -1,0 +1,13 @@
+hangouts-player-dolphin
+
+Plays GameCube and Wii games inside Hangouts, with the engine of the Dolphin emulator, release 2612
+(https://dolphin-emu.org). It isn't made by the Dolphin project and has nothing to do with it.
+
+Changed from Dolphin for Hangouts, December 2026: it draws into Hangouts' window, is told what to do over a pipe, and a
+game gets no network. How the consoles are emulated is unchanged.
+
+This program as a whole comes under the GNU General Public License, version 3: LICENSES/GPL-3.0.txt. Most of its parts
+allow later or earlier versions too, or have licences of their own: COPYING and LICENSES. It comes WITHOUT ANY WARRANTY.
+
+Its complete source, with every change and the scripts that build it: https://github.com/MrBeanTheOne/Hangouts-Player
+Started by itself, the program's first line names the commit it was built from.

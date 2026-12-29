@@ -30,6 +30,7 @@ namespace
 {
 HWND s_window;
 std::string s_game;
+std::string s_output;
 Engine::State s_state = Engine::State::Starting;
 Clock::time_point s_booted;
 double s_seconds = 0;  // of play, without the pauses
@@ -134,6 +135,7 @@ bool List(const Options&, const std::string& folder)
 bool Open(const Options& options, HWND window)
 {
   s_window = window;
+  Output(options.output);
   std::error_code error;
   std::filesystem::create_directories(reinterpret_cast<const char8_t*>(options.data.c_str()), error);
   if (error)
@@ -179,7 +181,10 @@ void Poll()
 {
   const auto now = Clock::now();
   if (s_state == State::Starting && !s_game.empty() && now - s_booted > std::chrono::milliseconds(800))
+  {
     s_state = State::Running;
+    Output(s_output);
+  }
   if (s_state == State::Running)
   {
     s_seconds += std::chrono::duration<double>(now - s_last).count();
@@ -219,6 +224,12 @@ void Close()
 
 void Volume(int)
 {
+}
+void Output(const std::string& device)
+{
+  s_output = device.starts_with("gone") ? "" : device;
+  if (s_state == State::Running || s_state == State::Paused)
+    Shell::Say({{"ev", Json("output")}, {"on", Json(s_output)}});
 }
 void Save(int)
 {

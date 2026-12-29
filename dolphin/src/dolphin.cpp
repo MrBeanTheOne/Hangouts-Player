@@ -13,8 +13,10 @@
 #include <memory>
 #include <optional>
 #include <thread>
+#include <variant>
 
 #include "AudioCommon/AudioCommon.h"
+#include "AudioCommon/CubebStream.h"
 #include "Common/Config/Config.h"
 #include "Common/FileUtil.h"
 #include "Common/IniFile.h"
@@ -36,6 +38,7 @@
 #include "Core/System.h"
 #include "Core/TitleDatabase.h"
 #include "DiscIO/Enums.h"
+#include "DiscIO/VolumeDisc.h"
 #include "InputCommon/ControllerEmu/ControllerEmu.h"
 #include "InputCommon/ControllerInterface/ControllerInterface.h"
 #include "InputCommon/InputConfig.h"
@@ -466,8 +469,8 @@ enum class Loading
 };
 std::atomic<Loading> s_loaded = Loading::None;
 int s_loading = 0;  // the slot, while one is being loaded
-double s_speed = 0;
-std::chrono::steady_clock::time_point s_speed_from;  // before this, the last load is still in Dolphin's measure
+double s_speed = 100;  // the last good one, in %
+std::chrono::steady_clock::time_point s_speed_from;  // before this, the last load or pause is still in Dolphin's measure
 
 // As Dolphin's State.cpp names them.
 std::filesystem::path SlotFile(int slot)
@@ -567,6 +570,8 @@ void WatchStalls()
 
 // ---- settings ----
 
+constexpr int NOTES_MAX = 50;
+
 bool OpenFolder(const Engine::Options& options)
 {
   std::error_code error;
@@ -576,7 +581,9 @@ bool OpenFolder(const Engine::Options& options)
 
   // before anything can want to show a message box
   Common::RegisterMsgAlertHandler([](const char*, const char* text, bool, Common::MsgType) {
-    Shell::SayText("note", text);
+    static std::atomic<int> said = 0;  // a game can cause these, over and over
+    if (said < NOTES_MAX && ++said <= NOTES_MAX)
+      Shell::SayText("note", text);
     return true;  // a question ("ignore and go on?") is answered yes
   });
 
@@ -679,6 +686,19 @@ void LimitMemory(SIZE_T bytes)
   AssignProcessToJobObject(job, GetCurrentProcess());
 }
 
+// The list reads files nobody chose. With these rights, one that gets the better of Dolphin's readers can't change the
+// person's files. (It can still read them, and whatever is open already stays open.)
+void LowerRights()
+{
+  HANDLE token = nullptr;
+  OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_DEFAULT | TOKEN_QUERY, &token);
+  SID low = {SID_REVISION, 1, SECURITY_MANDATORY_LABEL_AUTHORITY, {SECURITY_MANDATORY_LOW_RID}};
+  TOKEN_MANDATORY_LABEL label = {{&low, SE_GROUP_INTEGRITY}};
+  if (!SetTokenInformation(token, TokenIntegrityLevel, &label, sizeof(label)))
+    Shell::SayText("note", "the list keeps its rights");
+  CloseHandle(token);
+}
+
 void KeepAwake(bool on)
 {
   // somebody with a controller touches neither mouse nor keyboard
@@ -688,6 +708,23 @@ void KeepAwake(bool on)
 Core::System& System()
 {
   return Core::System::GetInstance();
+}
+
+// ---- where it sounds ----
+
+std::string s_output;  // as asked, "" for Windows' default
+std::chrono::steady_clock::time_point s_output_again;
+
+// Once a game runs. A device that isn't there gives the default.
+void PlayOn(const std::string& device)
+{
+  CubebStream* const sound = CubebStream::s_current;  // null with `--silent`, or if no device could be opened
+  const auto there = [&](const std::string& id) {
+    return (!sound->IsLost() && sound->GetDevice() == id) || sound->SetDevice(id);
+  };
+  if (sound && !there(device))
+    there("");
+  Shell::Say({{"ev", Json("output")}, {"on", Json(sound ? sound->GetDevice() : device)}});
 }
 }  // namespace
 
@@ -724,6 +761,7 @@ bool List(const Options& options, const std::string& folder)
     return false;
   LimitMemory(LIST_MEMORY);
   const Core::TitleDatabase titles;
+  LowerRights();
   constexpr std::string_view KINDS[] = {".iso",  ".gcm", ".gcz", ".ciso", ".rvz",
                                         ".wbfs", ".wia", ".tgc", ".nfs"};
   int games = 0, skipped = 0, stuck = 0;
@@ -747,6 +785,11 @@ bool List(const Options& options, const std::string& folder)
       continue;
     }
     const UICommon::GameFile& game = *read;
+    if (game.GetPlatform() == DiscIO::Platform::Triforce)  // see Boot
+    {
+      ++skipped;
+      continue;
+    }
     ++games;
     const auto region = [&]() -> std::string {
       switch (game.GetRegion())
@@ -785,6 +828,7 @@ bool Open(const Options& options, HWND window)
   s_wsi.type = WindowSystemType::Windows;
   s_wsi.render_window = window;
   s_wsi.render_surface = window;
+  CubebStream::s_first_device = s_output = options.output;
   LoadPicture();
   SayPicture();
   LoadKeys();
@@ -802,6 +846,10 @@ bool Boot(const std::string& game)
   auto boot = BootParameters::GenerateFromFile(game);
   if (!boot)
     return Shell::Fail("cant_open", "Dolphin doesn't know this file");
+  // A coin-op machine, no console: its board has sockets of its own, which our network switch doesn't know.
+  if (const auto* const disc = std::get_if<BootParameters::Disc>(&boot->parameters);
+      disc && disc->volume->GetVolumeType() == DiscIO::Platform::Triforce)
+    return Shell::Fail("cant_open", "An arcade machine's disc");
   s_state_hook = Core::AddOnStateChangedCallback([](const Core::State state) {
     if (state == Core::State::Uninitialized)
       s_ended = true;
@@ -832,8 +880,8 @@ State Now()
 
 double Speed()
 {
-  // Dolphin takes it over the last second of the emulated clock, and a load makes that one jump. The last good one until
-  // then.
+  // Dolphin takes it over the last second, and a load makes the emulated clock jump, a pause the real one. The last good
+  // one until then.
   if (!s_loading && std::chrono::steady_clock::now() > s_speed_from)
     s_speed = System().GetPerfMetrics().GetSpeed() * 100;
   return s_speed;
@@ -850,6 +898,14 @@ void Poll()
     s_devices_changed = true;
     SaySaves();
     SayPicture();
+    PlayOn(s_output);
+  }
+  // Its device is gone. Windows' default does for it, and with none there either: look again now and then.
+  if (s_ran && (now == State::Running || now == State::Paused) && std::chrono::steady_clock::now() > s_output_again)
+  {
+    s_output_again = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    if (CubebStream* const sound = CubebStream::s_current; sound && sound->IsLost())
+      PlayOn("");
   }
   if (s_devices_changed.exchange(false))
     FindPad();
@@ -870,6 +926,7 @@ void Poll()
 void Pause(bool on)
 {
   Core::SetState(System(), on ? Core::State::Paused : Core::State::Running);
+  s_speed_from = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
   KeepAwake(!on);
 }
 
@@ -877,6 +934,14 @@ void Volume(int percent)
 {
   Config::SetBase(Config::MAIN_AUDIO_VOLUME, percent);
   AudioCommon::UpdateSoundStream(System());
+}
+
+void Output(const std::string& device)
+{
+  s_output = device;
+  // (not while it ends: Dolphin takes the sound down on another thread then)
+  if (const State now = Now(); s_ran && (now == State::Running || now == State::Paused))
+    PlayOn(device);
 }
 
 void Save(int slot)

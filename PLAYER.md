@@ -16,6 +16,7 @@ Arguments go to the program as they are, never through a shell. Paths may hold a
 
 - `--parent`: Hangouts' window, as a number. The player makes a child window in it, hidden until the game shows.
 - `--data`: the player's own folder: its settings, its saves, whatever it keeps. It makes the folder if it's missing, and writes nowhere else: no registry, no folder of the same emulator the person may have.
+- `--output <device>` (for `play`, may be left out): where the game sounds from the start, as in the command `output`.
 - `--silent` (tests): opens no sound device.
 
 One process is one game. It ends with the game.
@@ -36,6 +37,7 @@ One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin
 | `{"ev":"options","options":[{"id":"sharpness","choices":["1x","2x","fit"],"set":"fit"}]}` | The picture's settings this player has on this PC, soon after the start and after `set` or `options_reset`. Once more when a game runs: without the ones that game doesn't allow |
 | `{"ev":"shape","w":832,"h":456}` | The picture's own size, at each change. Give it a box of that shape; else it adds black bars itself |
 | `{"ev":"started"}` | The game runs and its picture shows |
+| `{"ev":"output","on":"{0.0.0.00000000}.{1a2b...}"}` | Where the game sounds: when it begins to run, after the command `output`, and when that changes by itself. `""`: on Windows' default. So `""` after another device was asked for means: that one isn't there, or can't be opened |
 | `{"ev":"alive","speed":100}` | Every second, from soon after the start. `speed` in %, and only while the game runs |
 | `{"ev":"paused"}`, `{"ev":"resumed"}` | After `pause` and `resume` |
 | `{"ev":"saved","slot":1,"ok":true}`, `{"ev":"loaded","slot":1,"ok":true}` | After `save` and `load`. Not `ok`: the slot is empty or damaged, and the game goes on where it was |
@@ -66,6 +68,7 @@ At any time, also before `started`:
 | `{"cmd":"input","on":false}` | The game hears no controller and no key until `on` |
 | `{"cmd":"watch","on":true}` | Say `pad` |
 | `{"cmd":"volume","value":30}` | 0 to 100 |
+| `{"cmd":"output","to":"{0.0.0.00000000}.{1a2b...}"}` | Where the game sounds: a device by Windows' own id, or `""` for Windows' default, also when that becomes another one. Answered by `output` once a game runs. If the device goes, the game goes on with the default, and stays there until it's told again |
 | `{"cmd":"listen","id":"south"}` | The next key pressed is this button's from now on. Answered by `keys`. Escape, F11, or `listen` without an `id`, leaves everything as it was. (The key reaches Hangouts too, if that has the keyboard) |
 | `{"cmd":"keys_reset"}` | The keys as they came |
 | `{"cmd":"set","id":"sharpness","to":"2x"}` | One of the picture's settings, for all games from now on. Answered by `options` |

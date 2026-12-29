@@ -22,6 +22,7 @@ enum class State
 struct Options
 {
   std::string data;
+  std::string output;  // as in Output
   bool silent = false;
   // For our own tests only: "System.Section.Key=Value", in the emulator's words.
   std::vector<std::string> sets;
@@ -50,6 +51,8 @@ double Speed();
 void Poll();
 void Pause(bool on);
 void Volume(int percent);
+// Windows' id of the device the game sounds on, "" for Windows' default. Answered by the event `output`.
+void Output(const std::string& device);
 void Save(int slot);
 void Load(int slot);
 // The next key pressed becomes this button's; "" gives it up.
