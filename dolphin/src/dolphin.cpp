@@ -80,7 +80,8 @@ bool s_ran = false;
 // What a GameCube controller has: the id of the button that plays it, Dolphin's name for it, what
 // the console calls it, and the key it starts with.
 // The keys are a PC player's: WASD steers, and the right hand has the four buttons where they are on
-// a controller (I, J, K, L). No Shift: pressed five times, Windows asks about Sticky Keys.
+// a controller (I, J, K, L), and what's pressed while one of them is held beside them (U, O).
+// No Shift: pressed five times, Windows asks about Sticky Keys.
 struct Control
 {
   const char* id;
@@ -95,7 +96,7 @@ constexpr Control CONTROLS[] = {
     {"north", "Buttons/Y", "Y", "I"},
     {"right_shoulder", "Buttons/Z", "Z", "O"},
     {"start", "Buttons/Start", "Start", "RETURN"},
-    {"left_trigger", "Triggers/L", "L", "Q"},
+    {"left_trigger", "Triggers/L", "L", "U"},
     {"right_trigger", "Triggers/R", "R", "SPACE"},
     {"left_up", "Main Stick/Up", "Stick up", "W"},
     {"left_down", "Main Stick/Down", "Stick down", "S"},

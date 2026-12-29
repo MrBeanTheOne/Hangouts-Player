@@ -216,7 +216,7 @@ def keys(_):
     if "keys" not in p.until("hello")["can"]:
         return p.end()
     k = p.until("keys")["keys"]
-    check("says its keys", len(k) == 20 and all(x["key"] and x["name"] for x in k), ", ".join(f"{x['name']}={x['key']}" for x in k))
+    check("says its keys", len(k) == 20 and all(x["key"] and x["name"] for x in k) and len({x["key"] for x in k}) == 20, ", ".join(f"{x['name']}={x['key']}" for x in k))
     p.tell("listen", id="south"), p.tell("listen")
     check("gives up listening", p.until("keys")["keys"] == k)
     p.tell("keys_reset")
