@@ -41,7 +41,12 @@ exit /b
 
 :source
 if not exist out mkdir out
-rem Every file git knows, Dolphin's submodules too: by name, so no pattern can leave one out.
-git ls-files --recurse-submodules >build\source.txt || exit /b 1
-"%SystemRoot%\System32\tar.exe" -cJf out\hangouts-player-dolphin-%COMMIT%-source.tar.xz -T build\source.txt
-exit /b
+rem Every file git knows, Dolphin's submodules too, by name: a pattern could leave out one that's needed. Four
+rem folders stay behind that this build doesn't use: ready-made libraries, and two libraries' tests, with file names this
+rem tar can't read.
+git -c core.quotepath=off ls-files --recurse-submodules >build\all.txt || exit /b 1
+findstr /v /b /c:"dolphin/upstream/Externals/Qt/" /c:"dolphin/upstream/Externals/FFmpeg-bin/" ^
+  /c:"dolphin/upstream/Externals/SFML/SFML/test/" /c:"dolphin/upstream/Externals/pugixml/pugixml/tests/" ^
+  build\all.txt >build\source.txt
+"%SystemRoot%\System32\tar.exe" -cJ --options xz:threads=8 -f out\hangouts-player-dolphin-%COMMIT%-source.tar.xz -T build\source.txt || exit /b 1
+exit /b 0
