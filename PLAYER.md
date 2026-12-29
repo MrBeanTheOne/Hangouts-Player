@@ -33,7 +33,7 @@ One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin
 | `{"ev":"pad","pressed":["south","left_up"]}` | The buttons that are down, at each change, after `watch`. Empty while Hangouts isn't in front |
 | `{"ev":"keys","keys":[{"id":"south","name":"A","key":"X"}]}` | Soon after the start, and after `listen` or `keys_reset`. `name`: what the console calls it. `key`: what's on the person's keyboard, `""` for none |
 | `{"ev":"saves","slots":[{"slot":1,"at":1767031234}]}` | Soon after the start, and after a save. Only the slots with something in them; `at` in Unix seconds |
-| `{"ev":"options","options":[{"id":"sharpness","choices":["1x","2x","fit"],"set":"fit"}]}` | The picture's settings this player has on this PC, soon after the start and after `set` or `options_reset` |
+| `{"ev":"options","options":[{"id":"sharpness","choices":["1x","2x","fit"],"set":"fit"}]}` | The picture's settings this player has on this PC, soon after the start and after `set` or `options_reset`. Once more when a game runs: without the ones that game doesn't allow |
 | `{"ev":"shape","w":832,"h":456}` | The picture's own size, at each change. Give it a box of that shape; else it adds black bars itself |
 | `{"ev":"started"}` | The game runs and its picture shows |
 | `{"ev":"alive","speed":100}` | Every second, from soon after the start. `speed` in %, and only while the game runs |

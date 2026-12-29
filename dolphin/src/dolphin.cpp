@@ -45,8 +45,11 @@
 #include "VideoCommon/Present.h"
 #include "VideoCommon/VideoBackendBase.h"
 #include "VideoCommon/VideoConfig.h"
+#include "VideoCommon/VideoEvents.h"
 
 #include <OptionParser.h>
+
+#include <DbgHelp.h>
 
 #include "commit.h"
 #include "shell.h"
@@ -66,7 +69,7 @@ constexpr const char* OURS = "1";
 constexpr int SLOTS = 3;
 
 WindowSystemInfo s_wsi;
-std::optional<Common::EventHook> s_state_hook, s_devices_hook;
+std::optional<Common::EventHook> s_state_hook, s_devices_hook, s_present_hook;
 std::atomic<bool> s_ended = false;
 std::atomic<bool> s_devices_changed = true;
 bool s_booted = false;
@@ -343,37 +346,58 @@ struct PictureOption
   std::vector<Choice> choices;
   const char* normal;
   void (*apply)(int);
+  // Whether the running game's own settings, which Dolphin ships for games that need them, are over ours.
+  bool (*ruled_out)();
 };
+template <typename T>
+bool RuledOut(const Config::Info<T>& info)
+{
+  const Config::LayerType by = Config::GetActiveLayerForConfig(info);
+  return by == Config::LayerType::GlobalGame || by == Config::LayerType::LocalGame;
+}
 const PictureOption PICTURE[] = {
     // (0: as many times the console's own size as the window needs)
     {"sharpness",
      {{"1x", 1}, {"2x", 2}, {"3x", 3}, {"4x", 4}, {"fit", 0}},
      "fit",
-     [](int v) { Config::SetBase(Config::GFX_EFB_SCALE, v); }},
+     [](int v) { Config::SetBase(Config::GFX_EFB_SCALE, v); },
+     [] { return RuledOut(Config::GFX_EFB_SCALE); }},
     {"edges",
      {{"off", 1}, {"2x", 2}, {"4x", 4}, {"8x", 8}},
      "off",
-     [](int v) { Config::SetBase(Config::GFX_MSAA, static_cast<u32>(v)); }},
+     [](int v) { Config::SetBase(Config::GFX_MSAA, static_cast<u32>(v)); },
+     [] { return RuledOut(Config::GFX_MSAA); }},
     {"distance",
      {{"off", static_cast<int>(AnisotropicFilteringMode::Default)},
       {"on", static_cast<int>(AnisotropicFilteringMode::Force16x)}},
      "off",
      [](int v) {
        Config::SetBase(Config::GFX_ENHANCE_MAX_ANISOTROPY, static_cast<AnisotropicFilteringMode>(v));
-     }},
+     },
+     [] { return RuledOut(Config::GFX_ENHANCE_MAX_ANISOTROPY); }},
     {"shape",
      {{"auto", static_cast<int>(AspectMode::Auto)},
       {"4:3", static_cast<int>(AspectMode::ForceStandard)},
       {"16:9", static_cast<int>(AspectMode::ForceWide)},
       {"fill", static_cast<int>(AspectMode::Stretch)}},
      "auto",
-     [](int v) { Config::SetBase(Config::GFX_ASPECT_RATIO, static_cast<AspectMode>(v)); }},
+     [](int v) { Config::SetBase(Config::GFX_ASPECT_RATIO, static_cast<AspectMode>(v)); },
+     [] { return RuledOut(Config::GFX_ASPECT_RATIO); }},
 };
 std::vector<Shell::Option> s_options;
 
 std::string PictureFile()
 {
   return File::GetUserPath(D_CONFIG_IDX) + "Picture.ini";
+}
+
+void SayPicture()
+{
+  std::vector<Shell::Option> now = s_options;
+  std::erase_if(now, [](const Shell::Option& o) {
+    return std::ranges::find(PICTURE, o.id, &PictureOption::id)->ruled_out();
+  });
+  Shell::SayOptions(now);
 }
 
 void ApplyPicture()
@@ -422,7 +446,7 @@ void PictureChanged()
     section->Set(option.id, option.set);
   file.Save(PictureFile());
   ApplyPicture();
-  Shell::SayOptions(s_options);
+  SayPicture();
 }
 
 // ---- saved states ----
@@ -466,6 +490,42 @@ void SaySaves()
 void SaySlot(const char* event, int slot, bool ok)
 {
   Shell::Say({{"ev", Json(event)}, {"slot", Json(slot)}, {"ok", Json(ok)}});
+}
+
+// ---- a standstill, for our own tests ----
+
+std::atomic<u32> s_pictures = 0;
+
+// With PLAYER_WATCH_STALLS set to a folder: when a running game shows no picture for 0.7 s, what every
+// thread waits for goes into a small dump there, up to five a run. From a thread of its own.
+void WatchStalls()
+{
+  wchar_t folder[MAX_PATH];
+  const DWORD size = GetEnvironmentVariableW(L"PLAYER_WATCH_STALLS", folder, MAX_PATH);
+  if (size == 0 || size >= MAX_PATH)
+    return;
+  s_present_hook = GetVideoEvents().after_present_event.Register([](const PresentInfo&) { ++s_pictures; });
+  std::thread([where = std::wstring(folder)] {
+    u32 before = 0;
+    int still = 0, written = 0;
+    while (written < 5)
+    {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      const u32 now = s_pictures;
+      still = now == before && now > 60 && Core::GetState(Core::System::GetInstance()) == Core::State::Running ? still + 1 : 0;
+      before = now;
+      if (still != 7)
+        continue;
+      ++written;
+      const std::wstring name = where + L"/stall-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+                                std::to_wstring(written) + L".dmp";
+      const HANDLE file = CreateFileW(name.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+      MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, MiniDumpWithThreadInfo, nullptr,
+                        nullptr, nullptr);
+      CloseHandle(file);
+      Shell::SayText("note", "no picture for 0.7 s, see the dump");
+    }
+  }).detach();
 }
 
 // ---- settings ----
@@ -617,7 +677,7 @@ bool Open(const Options& options, HWND window)
   s_wsi.render_window = window;
   s_wsi.render_surface = window;
   LoadPicture();
-  Shell::SayOptions(s_options);
+  SayPicture();
   LoadKeys();
   UICommon::InitControllers(s_wsi);
   s_devices_hook = g_controller_interface.RegisterDevicesChangedCallback([] {
@@ -645,6 +705,7 @@ bool Boot(const std::string& game)
   if (!BootManager::BootCore(System(), std::move(boot), s_wsi))
     return Shell::Fail("cant_start", "Dolphin can't boot this game");
   s_booted = true;
+  WatchStalls();
   KeepAwake(true);
   return true;
 }
@@ -679,6 +740,7 @@ void Poll()
     // booting loaded the controllers' settings from the file, over ours
     s_devices_changed = true;
     SaySaves();
+    SayPicture();
   }
   if (s_devices_changed.exchange(false))
     FindPad();
@@ -792,6 +854,7 @@ void Close()
   }
   s_state_hook.reset();
   s_devices_hook.reset();
+  s_present_hook.reset();
   s_pad = nullptr;
   UICommon::ShutdownControllers();
   UICommon::Shutdown();
