@@ -41,5 +41,7 @@ exit /b
 
 :source
 if not exist out mkdir out
-tar --exclude=.git --exclude=./build --exclude=./out -cJf out\hangouts-player-dolphin-%COMMIT%-source.tar.xz .
+rem Every file git knows, Dolphin's submodules too: by name, so no pattern can leave one out.
+git ls-files --recurse-submodules >build\source.txt || exit /b 1
+"%SystemRoot%\System32\tar.exe" -cJf out\hangouts-player-dolphin-%COMMIT%-source.tar.xz -T build\source.txt
 exit /b

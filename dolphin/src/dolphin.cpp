@@ -28,6 +28,7 @@
 #include "Core/Config/WiimoteSettings.h"
 #include "Core/ConfigManager.h"
 #include "Core/Core.h"
+#include "Core/CoreTiming.h"
 #include "Core/HW/GCPad.h"
 #include "Core/HW/Wiimote.h"
 #include "Core/Host.h"
@@ -455,7 +456,15 @@ void PictureChanged()
 // ---- saved states ----
 
 std::thread s_saver;
-std::atomic<bool> s_load_done = false;
+// The emulated clock when each slot was saved in this run, and what came of the last load. The game's thread writes them.
+std::atomic<u64> s_saved_ticks[SLOTS + 1] = {};
+enum class Loading
+{
+  None,
+  Failed,
+  Done,
+};
+std::atomic<Loading> s_loaded = Loading::None;
 int s_loading = 0;  // the slot, while one is being loaded
 
 // As Dolphin's State.cpp names them.
@@ -707,10 +716,10 @@ int Players()
   return 1;
 }
 
-void List(const Options& options, const std::string& folder)
+bool List(const Options& options, const std::string& folder)
 {
   if (!OpenFolder(options))
-    return;
+    return false;
   LimitMemory(LIST_MEMORY);
   const Core::TitleDatabase titles;
   constexpr std::string_view KINDS[] = {".iso",  ".gcm", ".gcz", ".ciso", ".rvz",
@@ -764,6 +773,7 @@ void List(const Options& options, const std::string& folder)
                 {"bytes", Json(static_cast<double>(game.GetFileSize()))}});
   }
   Shell::Say({{"ev", Json("done")}, {"games", Json(games)}, {"skipped", Json(skipped)}});
+  return true;
 }
 
 bool Open(const Options& options, HWND window)
@@ -793,10 +803,6 @@ bool Boot(const std::string& game)
   s_state_hook = Core::AddOnStateChangedCallback([](const Core::State state) {
     if (state == Core::State::Uninitialized)
       s_ended = true;
-    Shell::Wake();
-  });
-  ::State::SetOnAfterLoadCallback([] {
-    s_load_done = true;
     Shell::Wake();
   });
   if (!BootManager::BootCore(System(), std::move(boot), s_wsi))
@@ -848,8 +854,8 @@ void Poll()
     g_controller_interface.UpdateInput();
   ReadPad();
   ListenForKey();
-  if (s_loading && s_load_done.exchange(false))
-    SaySlot("loaded", std::exchange(s_loading, 0), true);
+  if (s_loading && s_loaded != Loading::None)
+    SaySlot("loaded", std::exchange(s_loading, 0), s_loaded == Loading::Done);
 }
 
 void Pause(bool on)
@@ -870,7 +876,11 @@ void Save(int slot)
     s_saver.join();
   const auto file = SlotFile(slot);
   const s64 before = SavedAt(file);
-  ::State::Save(System(), static_cast<u32>(slot));
+  s_saved_ticks[slot] = 0;
+  Core::RunOnCPUThread(System(), [slot] {
+    s_saved_ticks[slot] = System().GetCoreTiming().GetTicks();
+    ::State::Save(System(), static_cast<u32>(slot));  // at once, on this thread
+  });
   // Dolphin writes it on a thread of its own, and this waits for that.
   s_saver = std::thread([slot, file, before] {
     ::State::GetUnixTimeOfSlot(static_cast<u32>(slot));
@@ -887,8 +897,17 @@ void Load(int slot)
   if (!SavedAt(SlotFile(slot)))
     return SaySlot("loaded", slot, false);
   s_loading = slot;
-  s_load_done = false;
-  ::State::Load(System(), static_cast<u32>(slot));
+  s_loaded = Loading::None;
+  // Dolphin says nowhere whether it could load a file; it goes back to where it was if it couldn't. So the emulated
+  // clock tells: it stands where it stood, unless the state is of this very moment.
+  Core::RunOnCPUThread(System(), [slot] {
+    const auto& clock = System().GetCoreTiming();
+    const u64 before = clock.GetTicks();
+    ::State::Load(System(), static_cast<u32>(slot));  // at once, on this thread
+    const u64 now = clock.GetTicks();
+    s_loaded = now != before || now == s_saved_ticks[slot] ? Loading::Done : Loading::Failed;
+    Shell::Wake();
+  });
 }
 
 void Listen(const std::string& id)

@@ -18,6 +18,8 @@ u.DefWindowProcW.restype, u.DefWindowProcW.argtypes = C.c_ssize_t, [W.HWND, W.UI
 u.CreateWindowExW.restype = W.HWND
 u.CreateWindowExW.argtypes = [W.DWORD, W.LPCWSTR, W.LPCWSTR, W.DWORD] + [C.c_int] * 4 + [W.HWND, W.HMENU, W.HINSTANCE, W.LPVOID]
 u.SendMessageTimeoutW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM, W.UINT, W.UINT, C.POINTER(C.c_size_t)]
+u.PostMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
+u.GetWindowLongW.argtypes = [W.HWND, C.c_int]
 u.GetWindowRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
 u.SetThreadDpiAwarenessContext.argtypes = [C.c_void_p]
 EACH = C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
@@ -32,7 +34,8 @@ class WNDCLASS(C.Structure):
 class Parent:
     """A top-level window that's never shown, on a thread that pumps."""
     def __init__(self):
-        self.proc = PROC(lambda h, m, w, l: u.DefWindowProcW(h, m, w, l))
+        # (WM_APP: busy for that many ms, answering nothing)
+        self.proc = PROC(lambda h, m, w, l: time.sleep(w / 1000) or 0 if m == 0x8000 else u.DefWindowProcW(h, m, w, l))
         ready = threading.Event()
 
         def run():
@@ -49,6 +52,13 @@ class Parent:
 
     def answers(self, ms=500):
         return bool(u.SendMessageTimeoutW(self.hwnd, 0, 0, 0, 2, ms, C.byref(C.c_size_t())))
+
+    def busy(self, ms):
+        u.PostMessageW(W.HWND(self.hwnd), 0x8000, W.WPARAM(ms), W.LPARAM(0))
+
+    def shown(self):
+        """Whether the player's window would be seen, if this one were."""
+        return [bool(u.GetWindowLongW(W.HWND(h), -16) & 0x10000000) for h in self.children()] == [True]
 
     def children(self):
         out = []
@@ -101,6 +111,7 @@ def play(parent, game=LOOP, **more):
 
 
 def rect(hwnd):
+    u.SetThreadDpiAwarenessContext(C.c_void_p(-4))  # real pixels, whatever the screens are set to
     r = W.RECT()
     u.GetWindowRect(W.HWND(hwnd), C.byref(r))
     return r.right - r.left, r.bottom - r.top
@@ -161,7 +172,18 @@ def basics(parent):
     check("runs at full speed", 97 < s.get("speed", 0) < 103, s)
     kids = parent.children()
     check("one window, where it's told", len(kids) == 1 and rect(kids[0]) == (1280, 716), kids and rect(kids[0]))
-    a.tell("pause"), a.until("paused")
+    check("the picture is there", parent.shown())
+    a.tell("show", on=False), time.sleep(0.2)
+    away = parent.shown()
+    a.tell("show", on=True), time.sleep(0.2)
+    check("away and back while it runs", not away and parent.shown())
+    a.tell("pause"), a.until("paused"), time.sleep(0.2)
+    away = parent.shown()
+    a.tell("show", on=True), time.sleep(0.2)
+    check("away when paused, and back as a still picture", not away and parent.shown())
+    a.tell("resume"), a.tell("show", on=False), a.until("resumed"), time.sleep(0.2)
+    check("the last word counts", not parent.shown())
+    a.tell("show", on=True), a.tell("pause"), a.until("paused")
     check("says it's alive while paused", "speed" not in [a.until("alive") for _ in range(2)][-1])
     if "saves" in hello["can"]:
         a.tell("load", slot=2)
@@ -170,8 +192,19 @@ def basics(parent):
         saves = a.until("saved")
         slots = [e for e in a.seen if e["ev"] == "saves"][-1]["slots"]
         check("saves while paused", saves["ok"] and [x["slot"] for x in slots] == [1] and abs(slots[0]["at"] - time.time()) < 5, slots)
-        a.tell("resume"), a.until("resumed"), a.tell("load", slot=1)
-        check("and loads", a.until("loaded")["ok"])
+        a.tell("load", slot=1)
+        check("loads the very moment it's at", a.until("loaded")["ok"])
+        a.tell("resume"), a.until("resumed"), time.sleep(0.3), a.tell("load", slot=1)
+        check("and an older one", a.until("loaded")["ok"])
+        file = next(os.path.join(d, f) for d, _, fs in os.walk(DATA) for f in fs if f.endswith(".s01"))
+        good, said = open(file, "rb").read(), []
+        for bad in (b"rubbish" * 999, good[:len(good) // 2], b"", good[:200] + bytes(len(good) - 200)):
+            open(file, "wb").write(bad)
+            time.sleep(0.1), a.tell("load", slot=1)
+            said.append(a.until("loaded")["ok"])
+        open(file, "wb").write(good)
+        time.sleep(0.1), a.tell("load", slot=1)
+        check("a damaged one isn't loaded, and it says so", said == [False] * 4 and a.until("loaded")["ok"] and "speed" in [a.until("alive") for _ in range(2)][-1], said)
         a.tell("save", slot=4), a.tell("save", slot="1"), a.tell("save")
     else:
         a.tell("save", slot=1), a.tell("resume"), a.until("resumed")
@@ -204,6 +237,15 @@ def ends(_):
     d = play(parent, game=os.path.join(GAMES, "nothing.iso"), data=DATA + "2")
     e = d.until("error")
     check("a missing game is an error", e["code"] == "cant_open" and d.p.wait(12) == 1, e)
+    h = play(parent, data=DATA + "2")
+    h.tell("show", on=False), h.until("started"), time.sleep(0.2)
+    hidden = not parent.shown()
+    h.tell("show", on=True), time.sleep(0.2)
+    check("hidden before it started, it starts hidden", hidden and parent.shown())
+    h.tell("focus"), h.tell("pause"), h.tell("stop"), parent.busy(9000)
+    t = time.time()
+    check("ends though the parent's window answers nothing", h.p.wait(15) == 0 and time.time() - t < 6, f"{(time.time() - t) * 1000:.0f} ms")
+    parent = Parent()
     p = Player("pad", "--parent", parent.hwnd, data=DATA + "2")
     name = p.until("controller")["name"]
     p.tell("watch", on=True), p.until("alive"), p.until("alive")
@@ -254,6 +296,13 @@ def lists(_):
           done, f"{(time.time() - p.t0) * 1000:.0f} ms")
     e = Player("list", "--games", os.path.join(HERE, "no such folder"), data=DATA + "4")
     check("a folder that isn't there has no games", e.until("done")["games"] == 0)
+    w = Player("list", "--games", os.environ["SystemRoot"], data=DATA + "4")
+    w.until("hello"), time.sleep(0.5)
+    t = time.time()
+    w.p.stdin.close()
+    check("a list of a huge folder ends when nobody listens", w.p.wait(15) == 0 and time.time() - t < 5, f"{(time.time() - t) * 1000:.0f} ms")
+    f = Player("list", "--games", GAMES, data=LOOP)
+    check("a data folder that can't be is an error", (WHICH == "stand-in" or f.until("error")["code"] == "data_folder") and f.p.wait(5) == (WHICH == "dolphin"))
     n = Player("play", "--game", LOOP, data=DATA + "4")
     check("refuses half its arguments", n.until("error")["code"] == "arguments" and n.p.wait(5) == 1)
 

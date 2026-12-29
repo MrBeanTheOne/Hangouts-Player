@@ -52,6 +52,7 @@ std::atomic<bool> s_resized = false;
 std::atomic<bool> s_input = true;
 std::atomic<bool> s_keyboard = false;
 std::atomic<bool> s_watching = false;
+bool s_shown = true;  // main's: whether the picture is to be seen, once there is one
 
 std::mutex s_commands_lock;
 std::queue<picojson::object> s_commands;
@@ -138,8 +139,6 @@ void WindowThread(HANDLE made)
     TranslateMessage(&msg);
     DispatchMessageW(&msg);
   }
-  if (const HWND hwnd = s_window)
-    DestroyWindow(hwnd);
 }
 
 void ToWindow(UINT msg, WPARAM wparam = 0, LPARAM lparam = 0)
@@ -190,8 +189,6 @@ bool AtOnce(const std::string& name, const picojson::object& command)
   }
   else if (name == "focus" || name == "blur")
     ToWindow(WM_KEYBOARD, name == "focus");
-  else if (name == "show")
-    ToWindow(WM_SHOW_GAME, On(command));
   else if (name == "input")
     s_input = On(command);
   else if (name == "watch")
@@ -254,12 +251,22 @@ void WatchHost()
   }).detach();
 }
 
+void Show(bool on, bool started)
+{
+  s_shown = on;
+  if (started)
+    ToWindow(WM_SHOW_GAME, on);
+}
+
 // False: it has to wait for the game.
 bool Obey(const picojson::object& command, bool started)
 {
   const std::string name = Text(command, "cmd");
   const Engine::State state = Engine::Now();
-  if (name == "volume")
+  // (in its turn with `pause` and `resume`, which show and hide too: the last one counts)
+  if (name == "show")
+    Show(On(command), started);
+  else if (name == "volume")
   {
     if (const auto volume = Number(command, "value", 0, 100))
       Engine::Volume(*volume);
@@ -278,13 +285,13 @@ bool Obey(const picojson::object& command, bool started)
       return false;
     if (name == "pause" && state == Engine::State::Running)
     {
-      ToWindow(WM_SHOW_GAME, false);
+      Show(false, started);
       Engine::Pause(true);
       Say("paused");
     }
     else if (name == "resume" && state == Engine::State::Paused)
     {
-      ToWindow(WM_SHOW_GAME, true);
+      Show(true, started);
       Engine::Pause(false);
       Say("resumed");
     }
@@ -338,7 +345,7 @@ void MainLoop(bool with_game)
     if (with_game && !started && state == Engine::State::Running)
     {
       started = true;
-      ToWindow(WM_SHOW_GAME, true);
+      Show(s_shown, started);
       Say("started");
     }
     ObeyAll(started);
@@ -349,7 +356,7 @@ void MainLoop(bool with_game)
         return;
       stopping = Clock::now();
       // a paused game can't hear its power button
-      if (state == Engine::State::Paused)
+      if (Engine::Now() == Engine::State::Paused)
         Engine::Pause(false);
       if (!Engine::PowerOff())
         return;
@@ -453,11 +460,11 @@ int Play(const Arguments& arguments)
     Engine::Close();
   }
 
-  // To the thread, not the window: a parent that was killed took the window without a word.
-  PostThreadMessageW(GetThreadId(window.native_handle()), WM_QUIT, 0, 0);
-  window.join();
   if (ok)
     Say("ended");
+  // The window goes with the process. Destroying it ourselves would wait for the parent's thread, which may be waiting
+  // for us to end: Hangouts does when it quits.
+  window.detach();
   return ok ? 0 : 1;
 }
 }  // namespace
@@ -583,8 +590,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     Shell::Fail("arguments", "see PLAYER.md");
   else if (arguments->mode == "list")
   {
-    Engine::List(arguments->options, arguments->games);
-    result = 0;
+    // so it ends when nobody listens any more, also in the middle of a huge folder
+    std::thread(ReaderThread).detach();
+    result = Engine::List(arguments->options, arguments->games) ? 0 : 1;
   }
   else
     result = Play(*arguments);

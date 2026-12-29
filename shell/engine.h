@@ -35,8 +35,8 @@ std::string Commit();
 std::vector<std::string> Can();
 int Players();
 
-// `list`: says each game. Nothing else of this is called then.
-void List(const Options& options, const std::string& folder);
+// `list`: says each game. Nothing else of this is called then. False: it has said why it can't.
+bool List(const Options& options, const std::string& folder);
 
 // The rest is called on the main thread only, and may take its time: the window doesn't wait for it.
 

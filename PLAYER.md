@@ -38,7 +38,7 @@ One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin
 | `{"ev":"started"}` | The game runs and its picture shows |
 | `{"ev":"alive","speed":100}` | Every second, from soon after the start. `speed` in %, and only while the game runs |
 | `{"ev":"paused"}`, `{"ev":"resumed"}` | After `pause` and `resume` |
-| `{"ev":"saved","slot":1,"ok":true}`, `{"ev":"loaded","slot":1,"ok":true}` | After `save` and `load` |
+| `{"ev":"saved","slot":1,"ok":true}`, `{"ev":"loaded","slot":1,"ok":true}` | After `save` and `load`. Not `ok`: the slot is empty or damaged, and the game goes on where it was |
 | `{"ev":"focus","on":true}` | The game has the keyboard, or has lost it |
 | `{"ev":"key","key":"escape"}` | One of Hangouts' keys was pressed while the game had the keyboard: `escape`, `f11`. Or `menu`: the controller's left small button (View, Create, minus), at any time |
 | `{"ev":"note","text":"..."}` | Something the emulator would have shown in a message box. For the log |
@@ -61,12 +61,12 @@ At any time, also before `started`:
 | Command | |
 |---|---|
 | `{"cmd":"bounds","x":0,"y":44,"w":1280,"h":720}` | Where the picture goes: physical pixels in the parent's client area |
-| `{"cmd":"show","on":false}` | The picture away, or back. The game goes on |
+| `{"cmd":"show","on":false}` | The picture away, or back. The game goes on. Said before `started`, the game starts hidden. While paused, `on` brings the last picture back, standing still |
 | `{"cmd":"focus"}`, `{"cmd":"blur"}` | The keyboard to the game, and back to the parent |
 | `{"cmd":"input","on":false}` | The game hears no controller and no key until `on` |
 | `{"cmd":"watch","on":true}` | Say `pad` |
 | `{"cmd":"volume","value":30}` | 0 to 100 |
-| `{"cmd":"listen","id":"south"}` | The next key pressed is this button's from now on. Answered by `keys`. Escape, or `listen` without an `id`, leaves everything as it was. (The key reaches Hangouts too, if that has the keyboard) |
+| `{"cmd":"listen","id":"south"}` | The next key pressed is this button's from now on. Answered by `keys`. Escape, F11, or `listen` without an `id`, leaves everything as it was. (The key reaches Hangouts too, if that has the keyboard) |
 | `{"cmd":"keys_reset"}` | The keys as they came |
 | `{"cmd":"set","id":"sharpness","to":"2x"}` | One of the picture's settings, for all games from now on. Answered by `options` |
 | `{"cmd":"options_reset"}` | All of them as they came |
@@ -76,7 +76,7 @@ These wait for `started`:
 
 | Command | |
 |---|---|
-| `{"cmd":"pause"}`, `{"cmd":"resume"}` | Pausing hides the picture too, resuming shows it |
+| `{"cmd":"pause"}`, `{"cmd":"resume"}` | Pausing hides the picture too, resuming shows it. Of these and `show`, the last one said counts |
 | `{"cmd":"save","slot":1}`, `{"cmd":"load","slot":1}` | Also while paused |
 
 ## Buttons, by where they are
@@ -119,4 +119,4 @@ An option or a choice Hangouts doesn't know isn't shown.
 | Silence after the first `alive` | 5 s without any line: it's hung. Hangouts ends the process |
 | After `stop` | the player cuts itself off after 10 s; Hangouts ends it after 12 s |
 
-A player never makes Hangouts wait. And its window has a thread of its own that does nothing but answer Windows: a child window shares its keyboard and mouse queue with the parent, so a blocked thread there would block Hangouts.
+A player never makes Hangouts wait, and never waits for Hangouts' window either: when Hangouts quits, it may be waiting for the player to end. And its window has a thread of its own that does nothing but answer Windows: a child window shares its keyboard and mouse queue with the parent, so a blocked thread there would block Hangouts.

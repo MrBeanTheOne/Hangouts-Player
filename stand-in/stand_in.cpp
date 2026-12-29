@@ -101,7 +101,7 @@ int Players()
   return 1;
 }
 
-void List(const Options&, const std::string& folder)
+bool List(const Options&, const std::string& folder)
 {
   int found = 0;
   std::error_code error;
@@ -110,7 +110,7 @@ void List(const Options&, const std::string& folder)
            root, std::filesystem::directory_options::skip_permission_denied, error))
   {
     if (Shell::Stopping())
-      return;
+      break;
     if (file.path().extension() != L".standin")
       continue;
     const auto text = [](const std::u8string& s) { return std::string(s.begin(), s.end()); };
@@ -128,6 +128,7 @@ void List(const Options&, const std::string& folder)
                 {"bytes", Json(0)}});
   }
   Shell::Say({{"ev", Json("done")}, {"games", Json(found)}, {"skipped", Json(0)}});
+  return true;
 }
 
 bool Open(const Options& options, HWND window)
