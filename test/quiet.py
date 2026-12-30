@@ -226,11 +226,11 @@ def lending(parent):
     p.tell("bounds", x=0, y=0, w=640, h=480)
     p.until("started")
     said = [e for e in p.seen if e["ev"] == "lends"] or [p.until("lends")]
-    with mmap.mmap(-1, 24, tagname="Local\\" + said[0]["name"]) as shared:
-        look = lambda: struct.unpack("<6I", shared[:24])
+    with mmap.mmap(-1, 20, tagname="Local\\" + said[0]["name"]) as shared:
+        look = lambda: struct.unpack("<5I", shared[:20])
         p.until("alive"), p.until("alive")
-        version, generation, w, h, count, process = look()
-        check("lends its picture", (version, process) == (1, p.p.pid) and generation > 0 and w > 0 and h > 0 and count > 0, look())
+        version, generation, w, h, count = look()
+        check("lends its picture", version == 1 and generation > 0 and w > 0 and h > 0 and count > 0, look())
         if WHICH == "dolphin":  # its texture is 640 x 240
             shape = [(e["w"], e["h"]) for e in p.seen if e["ev"] == "shape"][-1]
             check("in the shape it's shown in, not as it's stored", (w, h) == shape != (640, 240), f"{w} x {h}")

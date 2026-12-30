@@ -20,7 +20,7 @@ namespace
 // PLAYER.md describes it.
 struct Shared
 {
-  std::uint32_t version, generation, width, height, pictures, process;
+  std::uint32_t version, generation, width, height, pictures;
 };
 volatile Shared* s_shared = nullptr;
 std::wstring s_name;
@@ -29,6 +29,7 @@ int s_width = 0, s_height = 0;  // to show it at, 0 while the engine hasn't said
 ComPtr<ID3D11Texture2D> s_lent;
 ComPtr<IDXGIKeyedMutex> s_lock;
 HANDLE s_handle = nullptr;  // its name lasts as long as this
+std::uint32_t s_generation = 0;  // its number. The shared one follows once a picture is in it
 
 bool Make(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& like, UINT width, UINT height)
 {
@@ -40,15 +41,14 @@ bool Make(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& like, UINT width, UI
   D3D11_TEXTURE2D_DESC desc = {width, height, 1, 1, like.Format, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0,
                                D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX};
   ComPtr<IDXGIResource1> resource;
-  const std::uint32_t generation = s_shared->generation + 1;
-  const std::wstring name = std::format(L"{}-{}", s_name, generation);
+  const std::wstring name = std::format(L"{}-{}", s_name, s_generation + 1);
   if (FAILED(device->CreateTexture2D(&desc, nullptr, &s_lent)) || FAILED(s_lent.As(&s_lock)) || FAILED(s_lent.As(&resource)) ||
       FAILED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, name.c_str(), &s_handle)))
   {
     s_lent.Reset();
     return false;
   }
-  s_shared->generation = generation;
+  ++s_generation;
   return true;
 }
 }  // namespace
@@ -59,7 +59,7 @@ void Open()
 {
   if (s_shared)
     return;
-  // Nobody can guess it. Whoever is told may read.
+  // Its own each time. No secret: Windows' default rights keep other accounts out.
   std::random_device any;
   const std::string name = std::format("hangouts-picture-{:08x}{:08x}{:08x}{:08x}", any(), any(), any(), any());
   s_name = L"Local\\" + std::wstring(name.begin(), name.end());
@@ -68,7 +68,6 @@ void Open()
   if (!shared)
     return;
   shared->version = 1;
-  shared->process = GetCurrentProcessId();
   s_shared = shared;
   Shell::Say({{"ev", Shell::Json("lends")}, {"name", Shell::Json(name)}});
 }
@@ -116,6 +115,7 @@ void Picture(ID3D11Texture2D* texture, const RECT& part)
   s_lock->ReleaseSync(0);
   s_shared->width = s_width ? s_width : width;
   s_shared->height = s_height ? s_height : height;
+  s_shared->generation = s_generation;
   s_shared->pictures = s_shared->pictures + 1;
 }
 }  // namespace Lend

@@ -102,15 +102,16 @@ A player says only what it has, and only the choices this PC can do. They count 
 An option or a choice Hangouts doesn't know isn't shown.
 
 ## Lending the picture
-So that a share of the game shows the game and nothing else: not Hangouts' window, but the finished picture itself, on the graphics card. The player says a name nobody can guess (`lends`), and under `Local\<name>` lies a shared memory of six 32-bit numbers:
+So that a share of the game shows the game and nothing else: not Hangouts' window, but the finished picture itself, on the graphics card. The player says a name of its own (`lends`), and under `Local\<name>` lies a shared memory of five 32-bit numbers. The name is no secret, any program in the same Windows session can list it: Windows' rights keep other accounts out, and this account's programs can read the whole screen anyway.
 
 | | |
 |---|---|
 | `version` | 1 |
-| `generation` | Which texture it's in now, 0 for none yet. A new one with each new size |
-| `width`, `height` | How large to show it. The texture itself can be squeezed |
+| `generation` | Which texture it's in now, 0 for none yet. A new one with each new size, said once a picture is in it |
+| `width`, `height` | How large to show it, 16 to 16384 each. The texture itself can be squeezed |
 | `pictures` | Goes up with each picture |
-| `process` | The player's. When it's gone, so is the game |
+
+Hangouts believes only what it can check: another size counts as no picture, and the game is over when the process it started itself is gone.
 
 - **The texture** is `Local\<name>-<generation>`: Direct3D 11, shared by name, with a keyed mutex whose key is 0 on both sides. The reader copies it and lets go at once.
 - **The player waits for the reader 2 ms at most.** After that the picture is left out.
