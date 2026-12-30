@@ -116,10 +116,10 @@ index 18c5dde..8e47ef7 100644
  
 diff --git a/Source/Core/Core/IOS/Network/Room.h b/Source/Core/Core/IOS/Network/Room.h
 new file mode 100644
-index 0000000..1aa3078
+index 0000000..d8c95dc
 --- /dev/null
 +++ b/Source/Core/Core/IOS/Network/Room.h
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,204 @@
 +// Copyright 2026 Hangouts
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
@@ -277,6 +277,9 @@ index 0000000..1aa3078
 +{
 +  if (!On())
 +    return sendto(fd, data, size, flags, to, to_size);
++  // (null for a place outside the console's memory: Windows' own calls say so)
++  if (!data || size < 0)
++    return Refuse(WSAEFAULT);
 +  if (tcp)
 +    return send(fd, data, size, flags);
 +  if (!to)
@@ -297,6 +300,8 @@ index 0000000..1aa3078
 +{
 +  if (!On() || tcp)
 +    return recvfrom(fd, data, size, flags, from, from_size);
++  if (!data || size < 0)
++    return Refuse(WSAEFAULT);
 +  std::array<char, 4096> packet;
 +  sockaddr_in sender{};
 +  socklen_t sender_size = sizeof(sender);

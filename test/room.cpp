@@ -136,6 +136,14 @@ int main()
   CHECK(Room::Connect(New(SOCK_DGRAM), to, false) == -1 && WSAGetLastError() == WSAEACCES);
   CHECK(Room::SendTo(udp, "x", 1, 0, nullptr, 0, false) == -1);
 
+  // a game that names a place that isn't there
+  CHECK(Room::SendTo(udp, nullptr, 3, 0, Raw(to), sizeof(to), false) == -1 && WSAGetLastError() == WSAEFAULT);
+  CHECK(Room::SendTo(udp, "x", -1, 0, Raw(to), sizeof(to), false) == -1);
+  sendto(packets, "\x7F\x01\x2C\x03\xC3\xCBtwo", 9, 0, Raw(own), sizeof(own));
+  Sleep(50);
+  CHECK(Room::RecvFrom(udp, nullptr, 100, 0, nullptr, nullptr, false) == -1 && WSAGetLastError() == WSAEFAULT);
+  CHECK(Room::RecvFrom(udp, got, 100, 0, nullptr, nullptr, false) == 3);
+
   // Hangouts is gone: the game hears it soon
   closesocket(door);
   const auto began = GetTickCount64();
