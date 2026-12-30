@@ -413,8 +413,11 @@ def options(_):
 def lists(_):
     p = Player("list", "--games", GAMES, data=DATA + "4")
     if WHICH == "dolphin":
-        time.sleep(1.5)  # (one of the files keeps it busy for 3 s)
-        check("reads the games with hardly any rights", rights(p.p.pid) == 0x1000 and p.p.poll() is None, rights(p.p.pid))
+        # (one of the files keeps it busy for 3 s; a new program's first start can take long before that)
+        p.until("hello")
+        while rights(p.p.pid) == 0x2000 and time.time() - p.t0 < 15:
+            time.sleep(0.05)
+        check("reads the games with hardly any rights", rights(p.p.pid) == 0x1000 and p.q.empty(), rights(p.p.pid))
     done = p.until("done", 60)
     games = [e for e in p.seen if e["ev"] == "game"]
     want = (0, 15) if WHICH == "dolphin" else (7, 0)
