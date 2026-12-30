@@ -31,14 +31,33 @@ ComPtr<IDXGIKeyedMutex> s_lock;
 HANDLE s_handle = nullptr;  // its name lasts as long as this
 std::uint32_t s_generation = 0;  // its number. The shared one follows once a picture is in it
 
-bool Make(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& like, UINT width, UINT height)
+// Dolphin's textures say only how large a pixel is, not what's in it, and the graphics card's converter for a share takes
+// none like that. The two can be copied into each other.
+DXGI_FORMAT Said(DXGI_FORMAT format)
+{
+  switch (format)
+  {
+  case DXGI_FORMAT_R8G8B8A8_TYPELESS:
+    return DXGI_FORMAT_R8G8B8A8_UNORM;
+  case DXGI_FORMAT_B8G8R8A8_TYPELESS:
+    return DXGI_FORMAT_B8G8R8A8_UNORM;
+  case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+    return DXGI_FORMAT_R10G10B10A2_UNORM;
+  case DXGI_FORMAT_R16G16B16A16_TYPELESS:
+    return DXGI_FORMAT_R16G16B16A16_FLOAT;
+  default:
+    return format;
+  }
+}
+
+bool Make(ID3D11Device* device, DXGI_FORMAT format, UINT width, UINT height)
 {
   s_lock.Reset();
   s_lent.Reset();
   if (s_handle)
     CloseHandle(s_handle);
   s_handle = nullptr;
-  D3D11_TEXTURE2D_DESC desc = {width, height, 1, 1, like.Format, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0,
+  D3D11_TEXTURE2D_DESC desc = {width, height, 1, 1, format, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0,
                                D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX};
   ComPtr<IDXGIResource1> resource;
   const std::wstring name = std::format(L"{}-{}", s_name, s_generation + 1);
@@ -95,11 +114,12 @@ void Picture(ID3D11Texture2D* texture, const RECT& part)
   if (s_lent)
     s_lent->GetDesc(&lent);
   const UINT width = part.right - part.left, height = part.bottom - part.top;
+  const DXGI_FORMAT format = Said(desc.Format);
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> context;
   texture->GetDevice(&device);
   device->GetImmediateContext(&context);
-  if ((lent.Width != width || lent.Height != height || lent.Format != desc.Format) && !Make(device.Get(), desc, width, height))
+  if ((lent.Width != width || lent.Height != height || lent.Format != format) && !Make(device.Get(), format, width, height))
     return;
   // The reader holds it for a moment only. Not waiting at all could leave out the last picture before a standstill.
   const HRESULT mine = s_lock->AcquireSync(0, 2);

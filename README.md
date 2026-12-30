@@ -24,7 +24,7 @@ dolphin\build.cmd player
 
 `out\dolphin` then has the program with what it needs. The first line it writes says which commit it was built from. Each build that comes with Hangouts has a tag here, such as `dolphin-0.6.0`.
 
-With Python 3 and `psutil`: `python test\quiet.py dolphin`.
+With Python 3 and `psutil`: `test\build.cmd` once, then `python test\quiet.py dolphin`.
 
 ## Another emulator
 A folder beside `dolphin` with its own build script and licence, that implements `shell/engine.h` and speaks `PLAYER.md`.

@@ -8,6 +8,7 @@ import psutil
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WHICH = sys.argv[1] if len(sys.argv) > 1 else "dolphin"
 EXE = os.path.join(ROOT, "out", WHICH, f"hangouts-player-{WHICH}.exe")
+CONVERT = os.path.join(ROOT, "build", "test", "convert.exe")  # test/build.cmd makes it
 HERE = tempfile.mkdtemp(prefix="player-")
 DATA, GAMES = os.path.join(HERE, "data ü"), os.path.join(HERE, "games é")
 LOOP = os.path.join(GAMES, "loop.dol" if WHICH == "dolphin" else "loop.standin")
@@ -231,6 +232,8 @@ def lending(parent):
         p.until("alive"), p.until("alive")
         version, generation, w, h, count = look()
         check("lends its picture", version == 1 and generation > 0 and w > 0 and h > 0 and count > 0, look())
+        converted = subprocess.run([CONVERT, said[0]["name"]], capture_output=True, text=True).stdout.split("\n")
+        check("one the graphics card can convert for a share", converted[1].startswith("brightness") and float(converted[1].split()[1]) > 20, converted)
         if WHICH == "dolphin":  # its texture is 640 x 240
             shape = [(e["w"], e["h"]) for e in p.seen if e["ev"] == "shape"][-1]
             check("in the shape it's shown in, not as it's stored", (w, h) == shape != (640, 240), f"{w} x {h}")
