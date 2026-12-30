@@ -71,10 +71,10 @@ class Parent:
 class Player:
     pids = []
 
-    def __init__(self, *args, data=DATA, sets=()):
+    def __init__(self, *args, data=DATA, sets=(), env=None):
         self.t0 = time.time()
         self.p = subprocess.Popen([EXE, args[0], "--data", data, *map(str, args[1:]), "--silent", *[x for s in sets for x in ("--set", s)]],
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8")
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", env={**os.environ, **(env or {})})
         self.pids.append(self.p.pid)
         self.q, self.seen = queue.Queue(), []
         threading.Thread(target=self.read, daemon=True).start()
@@ -396,17 +396,50 @@ def options(_):
     if "options" not in p.until("hello")["can"]:
         return p.end()
     first = p.until("options")["options"]
-    check("says the picture's settings", all(o["set"] in o["choices"] and len(o["choices"]) > 1 for o in first), first)
-    p.tell("set", id="sharpness", to="2x")
+    check("says its settings, and rumble is on", {"id": "rumble", "choices": ["off", "on"], "set": "on"} in first and all(o["set"] in o["choices"] and len(o["choices"]) > 1 for o in first), first)
+    p.tell("set", id="rumble", to="off"), p.until("options"), p.tell("set", id="sharpness", to="2x")
     now = {o["id"]: o["set"] for o in p.until("options")["options"]}
     p.tell("set", id="sharpness", to="9x"), p.tell("set", id="smell", to="on"), p.tell("set")
     same = [{o["id"]: o["set"] for o in p.until("options")["options"]} for _ in range(3)]
-    check("sets one, and no nonsense", now["sharpness"] == "2x" and same == [now] * 3, now)
+    check("sets one, and no nonsense", now["sharpness"] == "2x" and now["rumble"] == "off" and same == [now] * 3, now)
     p.end()
     p = pad()
     kept = {o["id"]: o["set"] for o in p.until("options")["options"]}
     p.tell("options_reset")
-    check("puts them back" if WHICH == "stand-in" else "keeps them, and puts them back", (WHICH == "stand-in" or kept == now) and p.until("options")["options"] == first)
+    back = [{**o, "set": kept["rumble"]} if o["id"] == "rumble" else o for o in first]
+    check("puts the picture's back" if WHICH == "stand-in" else "keeps them, and puts the picture's back", (WHICH == "stand-in" or kept == now) and p.until("options")["options"] == back)
+    p.end()
+
+
+def rumble(parent):
+    """Off, a game that asks for the motor without end doesn't get it. The controller is one the player makes up."""
+    if WHICH != "dolphin":
+        return
+    # Player 1's controller, "motor on", sent to it, and again: the console's serial interface.
+    code = struct.pack(">8I", 0x3C60CC00, 0x3C800040, 0x60840001, 0x3CA08000, 0x90836400, 0x90A36438, 0x4BFFFFF8, 0)
+    game = os.path.join(HERE, "rumble.dol")
+    header = struct.pack(">57I", *([0x100] + [0] * 17), *([0x80003100] + [0] * 17), *([len(code)] + [0] * 17), 0, 0, 0x80003100)
+    open(game, "wb").write(header.ljust(0x100, b"\0") + code)
+    motor = lambda p: [e["text"] for e in p.seen if e["ev"] == "note" and e["text"].startswith("motor")]
+    start = lambda: play(parent, game=game, data=DATA + "9", env={"PLAYER_TEST_PAD": "1"})
+    p = start()
+    p.until("controller", name="Test pad"), p.until("note", text="motor on")
+    check("a game reaches the controller's motor", True)
+    late = 0
+    for _ in range(20):
+        p.tell("set", id="rumble", to="off"), p.until("note", text="motor off"), time.sleep(0.05), p.seen.clear()
+        p.tell("set"), p.until("options")  # (its answer: all that was said before it is here)
+        late += motor(p) != []
+        p.tell("set", id="rumble", to="on"), p.until("note", text="motor on")
+    p.tell("set", id="rumble", to="off"), p.until("note", text="motor off"), p.seen.clear()
+    p.until("alive"), p.until("alive"), p.until("alive")
+    check("rumble off stops it at once, and it stays still though the game goes on asking", motor(p) == [] and not late, motor(p), late)
+    p.tell("options_reset"), p.end()
+    p = start()
+    p.until("controller", name="Test pad"), p.until("started"), p.until("alive"), p.until("alive"), p.until("alive")
+    check("and in the next game too", motor(p) == [], motor(p))
+    p.tell("set", id="rumble", to="on"), p.until("note", text="motor on")
+    check("until it's on again", True)
     p.end()
 
 
@@ -484,7 +517,7 @@ make_games()
 before = registry()
 home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os.path.expanduser("~"), "Documents", "Dolphin Emulator")]
 had = [os.path.exists(h) for h in home]
-together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()))
+together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()))
 if WHICH == "stand-in":
     together((stand_in, Parent()))
 together(*[(lane, n) for n in range(4)])

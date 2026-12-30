@@ -34,7 +34,7 @@ One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin
 | `{"ev":"pad","pressed":["south","left_up"]}` | The buttons that are down, at each change, after `watch`. Empty while Hangouts isn't in front |
 | `{"ev":"keys","keys":[{"id":"south","name":"A","key":"X"}]}` | Soon after the start, and after `listen` or `keys_reset`. `name`: what the console calls it. `key`: what's on the person's keyboard, `""` for none |
 | `{"ev":"saves","slots":[{"slot":1,"at":1767031234}]}` | Soon after the start, and after a save. Only the slots with something in them; `at` in Unix seconds |
-| `{"ev":"options","options":[{"id":"sharpness","choices":["1x","2x","fit"],"set":"fit"}]}` | The picture's settings this player has on this PC, soon after the start and after `set` or `options_reset`. Once more when a game runs: without the ones that game doesn't allow |
+| `{"ev":"options","options":[{"id":"sharpness","choices":["1x","2x","fit"],"set":"fit"}]}` | The settings this player has on this PC, the picture's and `rumble`, soon after the start and after `set` or `options_reset`. Once more when a game runs: without the ones that game doesn't allow |
 | `{"ev":"shape","w":832,"h":456}` | The picture's own size, at each change. Give it a box of that shape; else it adds black bars itself |
 | `{"ev":"started"}` | The game runs and its picture shows |
 | `{"ev":"output","on":"{0.0.0.00000000}.{1a2b...}"}` | Where the game sounds: when it begins to run, after the command `output`, and when that changes by itself. `""`: on Windows' default. So `""` after another device was asked for means: that one isn't there, or can't be opened. `"none"`: nowhere, there's no output at all; it looks for one by itself |
@@ -51,7 +51,7 @@ One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin
 **`can`:**
 - `saves`: `save` and `load`, slots 1 to 3
 - `keys`: playing with the keyboard, and changing its keys
-- `options`: the picture's settings, below
+- `options`: the picture's settings and `rumble`, below
 - `lends`: its picture can be shared on its own, below
 - `rooms`: playing with others over the network (not described yet)
 
@@ -73,8 +73,8 @@ At any time, also before `started`:
 | `{"cmd":"output","to":"{0.0.0.00000000}.{1a2b...}"}` | Where the game sounds: a device by Windows' own id, or `""` for Windows' default, also when that becomes another one. Answered by `output` once a game runs. If the device goes, the game goes on with the default, and stays there until it's told again |
 | `{"cmd":"listen","id":"south"}` | The next key pressed is this button's from now on. Answered by `keys`. Escape, F11, or `listen` without an `id`, leaves everything as it was. (The key reaches Hangouts too, if that has the keyboard) |
 | `{"cmd":"keys_reset"}` | The keys as they came |
-| `{"cmd":"set","id":"sharpness","to":"2x"}` | One of the picture's settings, for all games from now on. Answered by `options` |
-| `{"cmd":"options_reset"}` | All of them as they came |
+| `{"cmd":"set","id":"sharpness","to":"2x"}` | One of the settings in `options`, for all games from now on. Answered by `options` |
+| `{"cmd":"options_reset"}` | The picture's settings as they came. `rumble` stays as it is |
 | `{"cmd":"stop"}` | End the game properly |
 
 These wait for `started`:
@@ -98,6 +98,8 @@ A player says only what it has, and only the choices this PC can do. They count 
 | `edges` | Smooth edges | `off`, `2x`, `4x`, `8x` |
 | `distance` | Clear in the distance | `off`, `on` |
 | `shape` | The picture's shape | `auto` (as the game wants), `4:3`, `16:9`, `fill` (stretched over all of its box: give it all the room there is) |
+
+**`rumble`** (`off`, `on`) is told, set and kept the same way, but it's the controller's. Off, no game reaches any controller's motor, and one that's running stops at once.
 
 An option or a choice Hangouts doesn't know isn't shown.
 

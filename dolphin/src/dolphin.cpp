@@ -53,6 +53,7 @@
 #include "VideoCommon/VideoEvents.h"
 
 #include <OptionParser.h>
+#include <SDL3/SDL_gamepad.h>
 
 #include <DbgHelp.h>
 
@@ -132,6 +133,7 @@ constexpr std::pair<const char*, const char*> PAD_NAMES[] = {
 };
 
 constexpr const char* KEYBOARD = "DInput/0/Keyboard Mouse";
+constexpr const char* TEST_PAD = "Test pad";
 
 constexpr struct
 {
@@ -145,6 +147,8 @@ std::shared_ptr<ciface::Core::Device> s_pad;
 std::string s_pad_name;  // as Dolphin calls the device; "" for none
 std::string s_keys[CONTROL_COUNT];
 bool s_with_keyboard = false;
+bool s_rumble = true;
+bool s_test_pad = false;
 std::string s_listening;  // for this button's key
 bool s_listen_ready = false;  // every key was up since
 
@@ -242,7 +246,17 @@ void MapControls()
     }
   }
   auto* const controller = Pad::GetConfig()->GetController(0);
-  controller->LoadConfig(map);
+  {
+    // The motor stops, and from then on the game has none, in one go: in between it could start it again, and nobody
+    // would stop that.
+    const auto lock = ControllerEmu::EmulatedController::GetStateLock();
+    if (!s_rumble)
+    {
+      Pad::ResetRumble(0);
+      map->Set("Rumble/Motor", "");
+    }
+    controller->LoadConfig(map);
+  }
   controller->SetDefaultDevice(s_pad_name.empty() ? KEYBOARD : s_pad_name);
   controller->UpdateReferences(g_controller_interface);
 }
@@ -261,6 +275,8 @@ void FindPad()
     // (every gamepad SDL knows has this one, whatever is printed on it)
     if (which.source != "SDL" || !device || !device->FindInput("Button S"))
       continue;
+    if (s_test_pad && which.name != TEST_PAD)
+      continue;
     s_pad = device;
     s_pad_name = name;
     break;
@@ -269,6 +285,26 @@ void FindPad()
   if (!std::exchange(said, true) || before != s_pad_name)
     Shell::Say({{"ev", Json("controller")}, {"name", Json(s_pad ? s_pad->GetName() : "")}});
   MapControls();
+}
+
+// For our own tests, with PLAYER_TEST_PAD set: a gamepad that SDL makes up, and says what its motor is told. The
+// person's own is left alone then.
+void MakeTestPad()
+{
+  s_test_pad = GetEnvironmentVariableW(L"PLAYER_TEST_PAD", nullptr, 0) != 0;
+  if (!s_test_pad)
+    return;
+  SDL_VirtualJoystickDesc pad;
+  SDL_INIT_INTERFACE(&pad);
+  pad.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+  pad.naxes = SDL_GAMEPAD_AXIS_COUNT;
+  pad.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+  pad.name = TEST_PAD;
+  pad.Rumble = [](void*, Uint16 low, Uint16 high) {
+    Shell::SayText("note", low || high ? "motor on" : "motor off");
+    return true;
+  };
+  SDL_AttachVirtualJoystick(&pad);
 }
 
 void ReadPad()
@@ -348,7 +384,7 @@ struct Choice
   const char* name;
   int value;
 };
-// Settings of Dolphin's own, by PLAYER.md's names.
+// Settings of Dolphin's own, by PLAYER.md's names. The controller's one is kept with them.
 struct PictureOption
 {
   const char* id;
@@ -392,6 +428,16 @@ const PictureOption PICTURE[] = {
      "auto",
      [](int v) { Config::SetBase(Config::GFX_ASPECT_RATIO, static_cast<AspectMode>(v)); },
      [] { return RuledOut(Config::GFX_ASPECT_RATIO); }},
+    {"rumble",
+     {{"off", 0}, {"on", 1}},
+     "on",
+     [](int v) {
+       if (s_rumble == (v != 0))
+         return;
+       s_rumble = v != 0;
+       s_devices_changed = true;  // mapped anew by the next Poll
+     },
+     [] { return false; }},
 };
 std::vector<Shell::Option> s_options;
 
@@ -869,6 +915,7 @@ bool Open(const Options& options, HWND window)
   SayPicture();
   LoadKeys();
   UICommon::InitControllers(s_wsi);
+  MakeTestPad();
   s_devices_hook = g_controller_interface.RegisterDevicesChangedCallback([] {
     s_devices_changed = true;
     Shell::Wake();
@@ -1059,7 +1106,10 @@ void SetOption(const std::string& id, const std::string& choice)
 void ResetOptions()
 {
   for (Shell::Option& option : s_options)
-    option.set = std::ranges::find(PICTURE, option.id, &PictureOption::id)->normal;
+  {
+    if (option.id != "rumble")  // no setting of the picture's
+      option.set = std::ranges::find(PICTURE, option.id, &PictureOption::id)->normal;
+  }
   PictureChanged();
 }
 

@@ -3,7 +3,7 @@
 
 // A player without an emulator, to build and test Hangouts' side with. Its games are files named
 // *.standin with nothing in them, and it can do less than a real one on purpose: no saves, no keys,
-// and only two of the picture's settings, which do nothing.
+// and only two of the picture's settings and the one for rumble, which do nothing.
 // What a "game" does is in its name:
 //   crash   ends without a word after 3 s        freeze  stops answering after 3 s
 //   broken  can't be opened                      over    ends by itself after 3 s
@@ -45,6 +45,7 @@ double s_seconds = 0;  // of play, without the pauses
 Clock::time_point s_last;
 Shell::Option s_sharpness = {"sharpness", {"1x", "2x"}, "1x"};
 Shell::Option s_shape = {"shape", {"auto", "fill"}, "auto"};
+Shell::Option s_rumble = {"rumble", {"off", "on"}, "on"};
 ComPtr<ID3D11Device> s_device;
 ComPtr<ID3D11DeviceContext> s_context;
 ComPtr<IDXGISwapChain> s_chain;
@@ -183,7 +184,7 @@ bool Open(const Options& options, HWND window)
   if (error)
     return Shell::Fail("data_folder", error.message());
   Shell::Say({{"ev", Json("controller")}, {"name", Json("")}});
-  Shell::SayOptions({s_sharpness, s_shape});
+  Shell::SayOptions({s_sharpness, s_shape, s_rumble});
   return true;
 }
 
@@ -290,17 +291,17 @@ void ResetKeys()
 }
 void SetOption(const std::string& id, const std::string& choice)
 {
-  for (Shell::Option* o : {&s_sharpness, &s_shape})
+  for (Shell::Option* o : {&s_sharpness, &s_shape, &s_rumble})
   {
     if (o->id == id && std::ranges::find(o->choices, choice) != o->choices.end())
       o->set = choice;
   }
-  Shell::SayOptions({s_sharpness, s_shape});
+  Shell::SayOptions({s_sharpness, s_shape, s_rumble});
 }
 void ResetOptions()
 {
   s_sharpness.set = "1x";
   s_shape.set = "auto";
-  Shell::SayOptions({s_sharpness, s_shape});
+  Shell::SayOptions({s_sharpness, s_shape, s_rumble});
 }
 }  // namespace Engine
