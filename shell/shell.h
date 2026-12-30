@@ -20,6 +20,18 @@ void SayText(const char* event, const std::string& text);
 bool Fail(const char* code, const std::string& text);
 // Something for the main thread to look at now.
 void Wake();
+// Where the main thread is. A player that hangs on its way out ends with 3 and this: the exit code is all that gets into
+// Hangouts' log.
+enum class Step
+{
+  Before,
+  PowerButton,
+  Save,
+  StopGame,
+  ConsoleDown,
+  CloseEmulator,
+};
+void At(Step step);
 
 // Whether it's asked to end: a long `list` looks at this.
 bool Stopping();

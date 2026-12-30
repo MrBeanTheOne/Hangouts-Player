@@ -139,6 +139,6 @@ Hangouts believes only what it can check: another size counts as no picture, and
 |---|---|
 | `hello` | within 15 s of the start (the first start of a new program can be slow: virus scanners) |
 | Silence after the first `alive` | 5 s without any line: it's hung. Hangouts ends the process |
-| After `stop` | the player cuts itself off after 10 s; Hangouts ends it after 12 s |
+| After `stop` | the player cuts itself off after 10 s, with an exit code from 3 up that says where it hung (`shell.h`, `Step`); Hangouts ends it after 12 s |
 
 A player never makes Hangouts wait, and never waits for Hangouts' window either: when Hangouts quits, it may be waiting for the player to end. And its window has a thread of its own that does nothing but answer Windows: a child window shares its keyboard and mouse queue with the parent, so a blocked thread there would block Hangouts.

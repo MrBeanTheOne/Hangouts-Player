@@ -57,6 +57,8 @@ bool s_shown = true;  // main's: whether the picture is to be seen, once there i
 std::mutex s_commands_lock;
 std::queue<picojson::object> s_commands;
 
+std::atomic<Shell::Step> s_at = Shell::Step::Before;
+
 void AskToStop()
 {
   if (s_stop.exchange(true))
@@ -65,7 +67,7 @@ void AskToStop()
   // whatever hangs on the way out, the process doesn't stay
   std::thread([] {
     std::this_thread::sleep_for(CUT_OFF);
-    TerminateProcess(GetCurrentProcess(), 3);
+    TerminateProcess(GetCurrentProcess(), 3 + static_cast<UINT>(s_at.load()));
   }).detach();
 }
 
@@ -357,6 +359,7 @@ void MainLoop(bool with_game)
       if (!with_game)
         return;
       stopping = Clock::now();
+      Shell::At(Shell::Step::PowerButton);
       // a paused game can't hear its power button
       if (Engine::Now() == Engine::State::Paused)
         Engine::Pause(false);
@@ -506,6 +509,11 @@ bool Fail(const char* code, const std::string& text)
 void Wake()
 {
   SetEvent(s_wake);
+}
+
+void At(Step step)
+{
+  s_at = step;
 }
 
 bool InFront()

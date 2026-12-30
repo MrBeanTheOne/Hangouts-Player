@@ -1076,14 +1076,18 @@ bool PowerOff()
 
 void Close()
 {
+  Shell::At(Shell::Step::Save);
   if (s_saver.joinable())
     s_saver.join();
   if (s_booted)
   {
+    Shell::At(Shell::Step::StopGame);
     Core::Stop(System());
+    Shell::At(Shell::Step::ConsoleDown);
     Core::Shutdown(System());
     KeepAwake(false);
   }
+  Shell::At(Shell::Step::CloseEmulator);
   s_state_hook.reset();
   s_devices_hook.reset();
   s_present_hook.reset();
