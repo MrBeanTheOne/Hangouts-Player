@@ -34,6 +34,7 @@
 #include "Core/HW/GCPad.h"
 #include "Core/HW/Wiimote.h"
 #include "Core/Host.h"
+#include "Core/IOS/Network/Room.h"
 #include "Core/State.h"
 #include "Core/System.h"
 #include "Core/TitleDatabase.h"
@@ -665,6 +666,40 @@ bool OpenFolder(const Engine::Options& options)
   return true;
 }
 
+// ---- a room ----
+
+// In a room others can send packets into the game. Whoever gets the better of it and of Dolphin can't start a program
+// from here at least.
+bool AloneInItsJob()
+{
+  JOBOBJECT_BASIC_LIMIT_INFORMATION limit = {};
+  limit.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+  limit.ActiveProcessLimit = 1;
+  // (kept open: the limit goes with it)
+  const HANDLE job = CreateJobObjectW(nullptr, nullptr);
+  return SetInformationJobObject(job, JobObjectBasicLimitInformation, &limit, sizeof(limit)) &&
+         AssignProcessToJobObject(job, GetCurrentProcess());
+}
+
+// Only a release that there's a patch for (`rooms`): it closes the game's own holes, and leads it to Hangouts' names,
+// the only ones there are in a room. False: there's none for this one.
+bool Enter(const Engine::Room& room, const BootParameters& boot)
+{
+  const auto* const disc = std::get_if<BootParameters::Disc>(&boot.parameters);
+  if (!disc)
+    return false;
+  const std::string release = fmt::format("{}r{}", disc->volume->GetGameID(), disc->volume->GetRevision().value_or(0));
+  if (!File::Exists(File::GetExeDirectory() + "/rooms/" + release + "/payload") || !AloneInItsJob())
+    return false;
+  // The first piece of the patch is a code in Sys/GameSettings, on in a room only.
+  Config::SetCurrent(Config::MAIN_ENABLE_CHEATS, true);
+  auto& on = IOS::HLE::Room::g_room;
+  std::ranges::copy(room.secret, on.secret.begin());
+  std::ranges::copy(room.address, on.address.begin());
+  on.port = static_cast<u16>(room.port);
+  return true;
+}
+
 // ---- the list ----
 
 // A broken file can make Dolphin's readers loop, crash or ask for gigabytes. It costs its own entry then, not the list.
@@ -824,7 +859,7 @@ std::string Commit()
 
 std::vector<std::string> Can()
 {
-  return {"saves", "keys", "options", "lends"};
+  return {"saves", "keys", "options", "lends", "rooms"};
 }
 
 int Players()
@@ -924,7 +959,7 @@ bool Open(const Options& options, HWND window)
   return true;
 }
 
-bool Boot(const std::string& game)
+bool Boot(const std::string& game, const Room* room)
 {
   auto boot = BootParameters::GenerateFromFile(game);
   if (!boot)
@@ -933,6 +968,8 @@ bool Boot(const std::string& game)
   if (const auto* const disc = std::get_if<BootParameters::Disc>(&boot->parameters);
       disc && disc->volume->GetVolumeType() == DiscIO::Platform::Triforce)
     return Shell::Fail("cant_open", "An arcade machine's disc");
+  if (room && !Enter(*room, *boot))
+    return Shell::Fail("cant_play_together", "There's no patch for this release");
   s_state_hook = Core::AddOnStateChangedCallback([](const Core::State state) {
     if (state == Core::State::Uninitialized)
       s_ended = true;

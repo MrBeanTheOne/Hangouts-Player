@@ -17,6 +17,7 @@ Arguments go to the program as they are, never through a shell. Paths may hold a
 - `--parent`: Hangouts' window, as a number. The player makes a child window in it, hidden until the game shows.
 - `--data`: the player's own folder: its settings, its saves, whatever it keeps. It makes the folder if it's missing, and writes nowhere else: no registry, no folder of the same emulator the person may have.
 - `--output <device>` (for `play`, may be left out): where the game sounds from the start, as in the command `output`.
+- `--room` (for `play`, may be left out): a game with others, below. The player waits for the command `room` before it starts the game.
 - `--silent` (tests): opens no sound device.
 
 One process is one game. It ends with the game.
@@ -53,9 +54,9 @@ One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin
 - `keys`: playing with the keyboard, and changing its keys
 - `options`: the picture's settings and `rumble`, below
 - `lends`: its picture can be shared on its own, below
-- `rooms`: playing with others over the network (not described yet)
+- `rooms`: playing with others over the network, below
 
-**Error codes:** `arguments`, `no_window`, `data_folder`, `cant_open` (no game, a broken one, or not one of its own), `cant_start`.
+**Error codes:** `arguments`, `no_window`, `data_folder`, `cant_open` (no game, a broken one, or not one of its own), `cant_start`. With `--room` also `no_room` (the command never came) and `cant_play_together` (not this game, or not this release of it).
 
 **Exit codes:** 0 after `ended`, 1 after `error`, 3 when it had to cut itself off. Anything else, and any end without `ended` or `error`, is a crash.
 
@@ -75,6 +76,7 @@ At any time, also before `started`:
 | `{"cmd":"keys_reset"}` | The keys as they came |
 | `{"cmd":"set","id":"sharpness","to":"2x"}` | One of the settings in `options`, for all games from now on. Answered by `options` |
 | `{"cmd":"options_reset"}` | The picture's settings as they came. `rumble` stays as it is |
+| `{"cmd":"room","port":50312,"secret":"9f86d0...","address":"7f012c02"}` | Where Hangouts' end of the network is, below. Once, within 30 s of the start, and only with `--room` |
 | `{"cmd":"stop"}` | End the game properly |
 
 These wait for `started`:
@@ -120,6 +122,25 @@ Hangouts believes only what it can check: another size counts as no picture, and
 - Every picture goes in, also while nobody reads: a game that stands still or is paused shows no other, and a share may begin then.
 - **It works only on the same graphics card.** On another the texture can't be opened.
 
+## A game with others
+For consoles whose games play over the network. **The console reaches Hangouts and nothing else;** Hangouts takes it to the others. Without `--room` it has no network at all.
+
+`room` says three things: Hangouts' `port` on 127.0.0.1, for TCP and UDP alike; a `secret`, 32 bytes in hex; and the console's own `address`, 4 bytes in hex. The first three bytes are the room's, the last is its seat, 1 to 12. The secret goes over the pipe only: never into an argument, a file or a log.
+
+**Whatever address a game asks for, the player takes it to Hangouts' port,** with where it wanted to go in front. An address is 4 bytes, a port 2, as on the wire.
+
+| | |
+|---|---|
+| A connection (TCP) | Once connected, the player says: the secret, address, port. Then the game's own bytes, both ways |
+| A packet (UDP) to Hangouts | The secret, address, port, then the packet. From the same port for the same socket of the game's |
+| A packet from Hangouts | Address and port it's from, then the packet |
+
+- The game's sockets sit on 127.0.0.1 and hear nobody but Hangouts' port. No waiting for connections, no pings, no other kinds of socket.
+- **The game learns nothing of this PC:** its own address is the one in `room`, its network ends with 0, its gateway with 254.
+- **Names:** `patch.hangouts.test` is the room's number 253, every other name under `.hangouts.test` its number 254. No other names exist, and nobody is asked about one.
+- **Number 254 is the game server** of this room. **Number 253, port 80, is Hangouts itself:** it answers `GET /name` or `POST /name` with the file `name` from the folder `rooms\<game>` beside the player's program, where a game's patch lies. `<game>` is the `id` and the `revision` from the list, as in `ABCD01r0`. Such names are small letters and digits.
+- Hangouts drops whatever goes anywhere else, and a packet of another player's to a port this game hasn't used itself.
+
 ## The keyboard
 - **The game hears the keyboard only while it has it** (`focus`), so a key pressed in Hangouts never plays. It hears the controller while Hangouts' window is in front.
 - A click on the picture gives the game the keyboard. A click elsewhere doesn't take it back by itself: Hangouts says `blur`.
@@ -141,6 +162,7 @@ Hangouts believes only what it can check: another size counts as no picture, and
 |---|---|
 | `hello` | within 15 s of the start (the first start of a new program can be slow: virus scanners) |
 | Silence after the first `alive` | 5 s without any line: it's hung. Hangouts ends the process |
+| `room`, with `--room` | within 30 s of the start |
 | After `stop` | the player cuts itself off after 10 s, with an exit code from 3 up that says where it hung (`shell.h`, `Step`); Hangouts ends it after 12 s |
 
 A player never makes Hangouts wait, and never waits for Hangouts' window either: when Hangouts quits, it may be waiting for the player to end. And its window has a thread of its own that does nothing but answer Windows: a child window shares its keyboard and mouse queue with the parent, so a blocked thread there would block Hangouts.

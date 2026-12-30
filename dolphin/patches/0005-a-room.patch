@@ -1,0 +1,388 @@
+diff --git a/Source/Core/Core/IOS/Network/IP/Top.cpp b/Source/Core/Core/IOS/Network/IP/Top.cpp
+index 18c5dde..8e47ef7 100644
+--- a/Source/Core/Core/IOS/Network/IP/Top.cpp
++++ b/Source/Core/Core/IOS/Network/IP/Top.cpp
+@@ -30,6 +30,7 @@
+ #include "Core/HW/Memmap.h"
+ #include "Core/IOS/Network/ICMP.h"
+ #include "Core/IOS/Network/MACUtils.h"
++#include "Core/IOS/Network/Room.h"
+ #include "Core/IOS/Network/Socket.h"
+ #include "Core/System.h"
+ #include "Core/WC24PatchEngine.h"
+@@ -466,6 +467,11 @@ static std::optional<DefaultInterface> GetSystemDefaultInterface()
+ 
+ static DefaultInterface GetSystemDefaultInterfaceOrFallback()
+ {
++  if (Room::On())
++  {
++    const InterfaceRouting routing = {.gateway = Room::Address(Room::SERVER_HOST)};
++    return {Room::Own(), std::bit_cast<in_addr>(inet_addr("255.255.255.0")), Room::Address(255), {routing}};
++  }
+   static const in_addr FALLBACK_IP = std::bit_cast<in_addr>(inet_addr("10.0.1.30"));
+   static const in_addr FALLBACK_NETMASK = std::bit_cast<in_addr>(inet_addr("255.255.255.0"));
+   static const in_addr FALLBACK_BROADCAST = std::bit_cast<in_addr>(inet_addr("10.0.1.255"));
+@@ -479,7 +485,7 @@ static DefaultInterface GetSystemDefaultInterfaceOrFallback()
+ std::optional<IPCReply> NetIPTopDevice::IOCtl(const IOCtlRequest& request)
+ {
+   // (as in NetPlay: no socket is made and no name looked up)
+-  if (Core::WantsDeterminism() || !Common::g_network_allowed)
++  if (Core::WantsDeterminism() || !(Common::g_network_allowed || Room::On()))
+   {
+     return IPCReply(IPC_EACCES);
+   }
+@@ -659,6 +665,9 @@ IPCReply NetIPTopDevice::HandleListenRequest(const IOCtlRequest& request)
+   auto& system = GetSystem();
+   auto& memory = system.GetMemory();
+ 
++  if (Room::On())
++    return IPCReply(-SO_EACCES);
++
+   u32 fd = memory.Read_U32(request.buffer_in);
+   u32 BACKLOG = memory.Read_U32(request.buffer_in + 0x04);
+   auto socket_manager = GetEmulationKernel().GetSocketManager();
+@@ -734,6 +743,10 @@ IPCReply NetIPTopDevice::HandleSetSockOptRequest(const IOCtlRequest& request)
+   if (level == 6 && (optname == 0x2005 || optname == 0x2001))
+     return IPCReply(0);
+ 
++  // (on this PC none of them does any good, and one takes over another program's port)
++  if (Room::On())
++    return IPCReply(0);
++
+   // Do the level/optname translation
+   const int nat_level = MapWiiSockOptLevelToNative(level);
+   const int nat_optname = MapWiiSockOptNameToNative(optname);
+@@ -757,6 +770,11 @@ IPCReply NetIPTopDevice::HandleGetSockNameRequest(const IOCtlRequest& request)
+   socklen_t sa_len = sizeof(sa);
+   const int ret =
+       getsockname(GetEmulationKernel().GetSocketManager()->GetHostSocket(fd), &sa, &sa_len);
++  if (Room::On() && ret == 0)
++  {
++    const in_addr own = Room::Own();
++    std::memcpy(sa.sa_data + 2, &own, sizeof(own));
++  }
+ 
+   if (request.buffer_out_size < 2 + sizeof(sa.sa_data))
+     WARN_LOG_FMT(IOS_NET, "IOCTL_SO_GETSOCKNAME output buffer is too small. Truncating");
+@@ -818,7 +836,7 @@ IPCReply NetIPTopDevice::HandleInetAToNRequest(const IOCtlRequest& request)
+   auto& memory = system.GetMemory();
+ 
+   const std::string hostname = memory.GetString(request.buffer_in);
+-  hostent* remoteHost = gethostbyname(hostname.c_str());
++  hostent* remoteHost = Room::HostByName(hostname);
+ 
+   if (remoteHost == nullptr || remoteHost->h_addr_list == nullptr ||
+       remoteHost->h_addr_list[0] == nullptr)
+@@ -938,7 +956,7 @@ IPCReply NetIPTopDevice::HandleGetHostByNameRequest(const IOCtlRequest& request)
+   auto& memory = system.GetMemory();
+ 
+   const std::string hostname = memory.GetString(request.buffer_in);
+-  hostent* remoteHost = gethostbyname(hostname.c_str());
++  hostent* remoteHost = Room::HostByName(hostname);
+ 
+   INFO_LOG_FMT(IOS_NET,
+                "IOCTL_SO_GETHOSTBYNAME "
+@@ -1058,7 +1076,7 @@ IPCReply NetIPTopDevice::HandleGetInterfaceOptRequest(const IOCtlVRequest& reque
+     const u32 default_backup_dns_resolver = ntohl(::inet_addr("8.8.4.4"));
+     u32 address = 0;
+ #ifdef _WIN32
+-    if (!Core::WantsDeterminism())
++    if (!Core::WantsDeterminism() && !Room::On())
+     {
+       PIP_ADAPTER_ADDRESSES AdapterAddresses = nullptr;
+       ULONG OutBufferLength = 0;
+@@ -1303,8 +1321,9 @@ IPCReply NetIPTopDevice::HandleGetAddressInfoRequest(const IOCtlVRequest& reques
+   }
+ 
+   addrinfo* result = nullptr;
+-  int ret = Common::g_network_allowed ?
+-                getaddrinfo(pNodeName, pServiceName, hints_valid ? &hints : nullptr, &result) :
++  const char* const look_up = Room::On() ? Room::Number(pNodeName) : pNodeName;
++  int ret = Common::g_network_allowed || (Room::On() && look_up) ?
++                getaddrinfo(look_up, pServiceName, hints_valid ? &hints : nullptr, &result) :
+                 EAI_FAIL;
+   if (ret == 0)
+   {
+@@ -1378,6 +1397,10 @@ IPCReply NetIPTopDevice::HandleICMPPingRequest(const IOCtlVRequest& request)
+     u32 ip;
+   } ip_info;
+ 
++  // (it would go to any address, by any socket the game has)
++  if (Room::On())
++    return IPCReply(0);
++
+   auto& system = GetSystem();
+   auto& memory = system.GetMemory();
+ 
+diff --git a/Source/Core/Core/IOS/Network/Room.h b/Source/Core/Core/IOS/Network/Room.h
+new file mode 100644
+index 0000000..1aa3078
+--- /dev/null
++++ b/Source/Core/Core/IOS/Network/Room.h
+@@ -0,0 +1,199 @@
++// Copyright 2026 Hangouts
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++// A room of Hangouts: a game played with others. Every socket of the console leads to one port on this PC, Hangouts',
++// wherever the game wanted to go. Where that was stands in front of what it sends, after a secret that only Hangouts
++// has. The console learns nothing of this PC or its network. Set once, before the game starts; without a room the
++// console has no network at all. Common::g_network_allowed, for this program's own requests, stays closed in a room too.
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cstring>
++#include <optional>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include <WinSock2.h>
++#include <WS2tcpip.h>
++
++#include "Common/CommonTypes.h"
++
++namespace IOS::HLE::Room
++{
++// The names a game may look up; no others exist. (A name nobody can have: RFC 6761.)
++constexpr std::string_view NAMES = ".hangouts.test";
++// This one is Hangouts itself, which hands the game its patch. All others are the game server.
++constexpr std::string_view PATCH = "patch.hangouts.test";
++constexpr u8 SERVER_HOST = 254, PATCH_HOST = 253;
++
++constexpr std::size_t SECRET_SIZE = 32;
++// An address and a port, as on the wire.
++constexpr int WHERE_SIZE = 6;
++
++struct Settings
++{
++  u16 port = 0;  // Hangouts', TCP and UDP. 0: no room
++  std::array<char, SECRET_SIZE> secret{};
++  std::array<u8, 4> address{};  // the console's own: three numbers of the room, then its seat
++};
++inline Settings g_room;
++
++inline bool On()
++{
++  return g_room.port != 0;
++}
++
++inline in_addr Address(u8 host)
++{
++  const std::array<u8, 4> address = {g_room.address[0], g_room.address[1], g_room.address[2], host};
++  in_addr out;
++  std::memcpy(&out, address.data(), sizeof(out));
++  return out;
++}
++
++inline in_addr Own()
++{
++  return Address(g_room.address[3]);
++}
++
++// On this PC, and never on one of its networks. `port` as on the wire.
++inline sockaddr_in Here(u16 port)
++{
++  sockaddr_in out{};
++  out.sin_family = AF_INET;
++  out.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++  out.sin_port = port;
++  return out;
++}
++
++inline sockaddr_in Door()
++{
++  return Here(htons(g_room.port));
++}
++
++inline std::optional<in_addr> Find(const std::string& name)
++{
++  in_addr number;
++  if (inet_pton(AF_INET, name.c_str(), &number) == 1)
++    return number;
++  if (name == PATCH)
++    return Address(PATCH_HOST);
++  if (std::string_view(name).ends_with(NAMES))
++    return Address(SERVER_HOST);
++  return std::nullopt;
++}
++
++inline hostent* HostByName(const std::string& name)
++{
++  if (!On())
++#pragma warning(suppress : 4996)  // as Dolphin does it
++    return gethostbyname(name.c_str());
++  // Our own answer: asking Windows could send the name to this PC's network.
++  const std::optional<in_addr> found = Find(name);
++  if (!found)
++    return nullptr;
++  static thread_local std::string s_name;
++  static thread_local in_addr s_address;
++  static thread_local char* s_addresses[] = {nullptr, nullptr};
++  static thread_local char* s_aliases[] = {nullptr};
++  static thread_local hostent s_entry;
++  s_name = name;
++  s_address = *found;
++  s_addresses[0] = reinterpret_cast<char*>(&s_address);
++  s_entry = {s_name.data(), s_aliases, AF_INET, sizeof(s_address), s_addresses};
++  return &s_entry;
++}
++
++// For getaddrinfo: a number, which it takes as it is and asks nobody about. Null: there's no such name.
++inline const char* Number(const char* name)
++{
++  const std::optional<in_addr> found = name ? Find(name) : std::nullopt;
++  static thread_local char s_number[INET_ADDRSTRLEN];
++  return found ? inet_ntop(AF_INET, &*found, s_number, sizeof(s_number)) : nullptr;
++}
++
++inline int Refuse(int error)
++{
++  WSASetLastError(error);
++  return -1;
++}
++
++inline std::vector<char> Head(const sockaddr_in& to, std::size_t more = 0)
++{
++  std::vector<char> out(SECRET_SIZE + WHERE_SIZE);
++  out.reserve(out.size() + more);
++  std::memcpy(out.data(), g_room.secret.data(), SECRET_SIZE);
++  std::memcpy(out.data() + SECRET_SIZE, &to.sin_addr, 4);
++  std::memcpy(out.data() + SECRET_SIZE + 4, &to.sin_port, 2);
++  return out;
++}
++
++inline int Connect(s32 fd, const sockaddr_in& to, bool tcp)
++{
++  if (!On())
++    return connect(fd, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
++  if (!tcp)
++    return Refuse(WSAEACCES);
++  const sockaddr_in door = Door();
++  if (connect(fd, reinterpret_cast<const sockaddr*>(&door), sizeof(door)) != 0)
++  {
++    if (WSAGetLastError() != WSAEWOULDBLOCK)
++      return -1;
++    // on this PC it takes no time, or the room is over
++    WSAPOLLFD wait = {static_cast<SOCKET>(fd), POLLWRNORM, 0};
++    if (WSAPoll(&wait, 1, 200) != 1 || (wait.revents & (POLLERR | POLLHUP)) != 0)
++      return Refuse(WSAECONNREFUSED);
++  }
++  const std::vector<char> head = Head(to);
++  const int size = static_cast<int>(head.size());
++  return send(fd, head.data(), size, 0) == size ? 0 : Refuse(WSAECONNREFUSED);
++}
++
++inline int SendTo(s32 fd, const char* data, int size, int flags, const sockaddr* to, socklen_t to_size, bool tcp)
++{
++  if (!On())
++    return sendto(fd, data, size, flags, to, to_size);
++  if (tcp)
++    return send(fd, data, size, flags);
++  if (!to)
++    return Refuse(WSAENOTCONN);
++  // A socket without a port would get one on every network of this PC. (With a port, this fails and changes nothing.)
++  const sockaddr_in here = Here(0);
++  bind(fd, reinterpret_cast<const sockaddr*>(&here), sizeof(here));
++  std::vector<char> packet = Head(*reinterpret_cast<const sockaddr_in*>(to), size);
++  packet.insert(packet.end(), data, data + size);
++  const sockaddr_in door = Door();
++  const int sent = sendto(fd, packet.data(), static_cast<int>(packet.size()), 0,
++                          reinterpret_cast<const sockaddr*>(&door), sizeof(door));
++  return sent < 0 ? sent : size;
++}
++
++// What comes from Hangouts has where it's from in front. Anything else is nothing at all.
++inline int RecvFrom(s32 fd, char* data, int size, int flags, sockaddr* from, socklen_t* from_size, bool tcp)
++{
++  if (!On() || tcp)
++    return recvfrom(fd, data, size, flags, from, from_size);
++  std::array<char, 4096> packet;
++  sockaddr_in sender{};
++  socklen_t sender_size = sizeof(sender);
++  const int got = recvfrom(fd, packet.data(), static_cast<int>(packet.size()), 0,
++                           reinterpret_cast<sockaddr*>(&sender), &sender_size);
++  if (got < 0)
++    return got;
++  const sockaddr_in door = Door();
++  if (sender.sin_addr.s_addr != door.sin_addr.s_addr || sender.sin_port != door.sin_port || got < WHERE_SIZE)
++    return Refuse(WSAEWOULDBLOCK);
++  if (from)
++  {
++    auto* const address = reinterpret_cast<sockaddr_in*>(from);
++    address->sin_family = AF_INET;
++    std::memcpy(&address->sin_addr, packet.data(), 4);
++    std::memcpy(&address->sin_port, packet.data() + 4, 2);
++  }
++  const int length = std::min(got - WHERE_SIZE, size);
++  std::memcpy(data, packet.data() + WHERE_SIZE, length);
++  return length;
++}
++}  // namespace IOS::HLE::Room
+diff --git a/Source/Core/Core/IOS/Network/Socket.cpp b/Source/Core/Core/IOS/Network/Socket.cpp
+index 9e5ce3e..4a499f3 100644
+--- a/Source/Core/Core/IOS/Network/Socket.cpp
++++ b/Source/Core/Core/IOS/Network/Socket.cpp
+@@ -24,6 +24,7 @@
+ #include "Core/Core.h"
+ #include "Core/IOS/Device.h"
+ #include "Core/IOS/IOS.h"
++#include "Core/IOS/Network/Room.h"
+ #include "Core/PowerPC/PowerPC.h"
+ #include "Core/System.h"
+ #include "Core/WC24PatchEngine.h"
+@@ -291,6 +292,8 @@ void WiiSocket::Update(bool read, bool write, bool except)
+         memory.CopyFromEmu(&addr, ioctl.buffer_in + 8, sizeof(WiiSockAddrIn));
+         sockaddr_in local_name = WiiSockMan::ToNativeAddrIn(addr);
+ 
++        if (Room::On())
++          local_name = Room::Here(local_name.sin_port);
+         int ret = bind(fd, (sockaddr*)&local_name, sizeof(local_name));
+         ReturnValue = m_socket_manager.GetNetErrorCode(ret, "SO_BIND", false);
+ 
+@@ -304,7 +307,7 @@ void WiiSocket::Update(bool read, bool write, bool except)
+         memory.CopyFromEmu(&addr, ioctl.buffer_in + 8, sizeof(WiiSockAddrIn));
+         sockaddr_in local_name = WiiSockMan::ToNativeAddrIn(addr);
+ 
+-        const int ret = connect(fd, (sockaddr*)&local_name, sizeof(local_name));
++        const int ret = Room::Connect(fd, local_name, IsTCP());
+         ReturnValue = m_socket_manager.GetNetErrorCode(ret, "SO_CONNECT", false);
+         UpdateConnectingState(ReturnValue);
+ 
+@@ -620,7 +623,7 @@ void WiiSocket::Update(bool read, bool write, bool except)
+ 
+           auto* to = has_destaddr ? reinterpret_cast<sockaddr*>(&local_name) : nullptr;
+           socklen_t tolen = has_destaddr ? sizeof(sockaddr) : 0;
+-          const int ret = sendto(fd, data, BufferInSize, flags, to, tolen);
++          const int ret = Room::SendTo(fd, data, BufferInSize, flags, to, tolen, IsTCP());
+           ReturnValue = m_socket_manager.GetNetErrorCode(ret, "SO_SENDTO", true);
+           if (ret > 0)
+             system.GetPowerPC().GetDebugInterface().NetworkLogger()->LogWrite(data, ret, fd, to);
+@@ -672,6 +675,8 @@ void WiiSocket::Update(bool read, bool write, bool except)
+           {
+             unsigned long totallen = 0;
+             ioctlsocket(fd, FIONREAD, &totallen);
++            if (Room::On() && !IsTCP() && totallen >= Room::WHERE_SIZE)
++              totallen -= Room::WHERE_SIZE;
+             ReturnValue = totallen;
+             break;
+           }
+@@ -679,7 +684,7 @@ void WiiSocket::Update(bool read, bool write, bool except)
+           socklen_t addrlen = sizeof(sockaddr_in);
+           auto* from = BufferOutSize2 ? reinterpret_cast<sockaddr*>(&local_name) : nullptr;
+           socklen_t* fromlen = BufferOutSize2 ? &addrlen : nullptr;
+-          const int ret = recvfrom(fd, data, data_len, flags, from, fromlen);
++          const int ret = Room::RecvFrom(fd, data, data_len, flags, from, fromlen, IsTCP());
+           ReturnValue = m_socket_manager.GetNetErrorCode(
+               ret, BufferOutSize2 ? "SO_RECVFROM" : "SO_RECV", true);
+           if (ret > 0)
+@@ -950,6 +955,9 @@ s32 WiiSockMan::NewSocket(s32 af, s32 type, s32 protocol)
+     return -SO_EAFNOSUPPORT;
+   }
+ 
++  if (Room::On() && af != AF_INET)
++    return -SO_EAFNOSUPPORT;
++
+   if (protocol != 0)  // IPPROTO_IP
+     return -SO_EPROTONOSUPPORT;
+   if (type != 1 && type != 2)  // SOCK_STREAM && SOCK_DGRAM

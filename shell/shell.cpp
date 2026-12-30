@@ -37,6 +37,8 @@ constexpr size_t LINE_MAX_BYTES = 4096;
 // the whole process.
 constexpr auto POWER_OFF = std::chrono::seconds(3);
 constexpr auto CUT_OFF = std::chrono::seconds(10);
+// Hangouts says the room as soon as its own end is there.
+constexpr auto ROOM_IN = std::chrono::seconds(30);
 
 constexpr UINT WM_BOUNDS = WM_APP + 1;     // wParam: x, y; lParam: w, h
 constexpr UINT WM_SHOW_GAME = WM_APP + 2;  // wParam: shown
@@ -56,6 +58,7 @@ bool s_shown = true;  // main's: whether the picture is to be seen, once there i
 
 std::mutex s_commands_lock;
 std::queue<picojson::object> s_commands;
+std::optional<Engine::Room> s_room;  // under the same lock
 
 std::atomic<Shell::Step> s_at = Shell::Step::Before;
 
@@ -174,6 +177,28 @@ bool On(const picojson::object& command)
   return it == command.end() || !it->second.is<bool>() || it->second.get<bool>();
 }
 
+// Bytes from hex, all of `out` or nothing.
+template <size_t N>
+bool Bytes(const std::string& hex, std::array<unsigned char, N>& out)
+{
+  if (hex.size() != 2 * N || hex.find_first_not_of("0123456789abcdef") != hex.npos)
+    return false;
+  for (size_t i = 0; i < N; ++i)
+    out[i] = static_cast<unsigned char>(std::stoi(hex.substr(2 * i, 2), nullptr, 16));
+  return true;
+}
+
+void HearRoom(const picojson::object& command)
+{
+  Engine::Room room;
+  const auto port = Number(command, "port", 1, 65535);
+  if (!port || !Bytes(Text(command, "secret"), room.secret) || !Bytes(Text(command, "address"), room.address))
+    return;
+  room.port = *port;
+  std::lock_guard guard(s_commands_lock);
+  s_room = room;
+}
+
 // Handled at once, off main: these must not wait for a boot or a save.
 bool AtOnce(const std::string& name, const picojson::object& command)
 {
@@ -197,6 +222,8 @@ bool AtOnce(const std::string& name, const picojson::object& command)
     s_watching = On(command);
   else if (name == "stop")
     AskToStop();
+  else if (name == "room")
+    HearRoom(command), Shell::Wake();
   else
     return false;
   return true;
@@ -328,6 +355,20 @@ void ObeyAll(bool started)
 
 // ---- main ----
 
+std::optional<Engine::Room> WaitForRoom()
+{
+  for (const auto until = Clock::now() + ROOM_IN; !s_stop && Clock::now() < until;)
+  {
+    {
+      std::lock_guard guard(s_commands_lock);
+      if (s_room)
+        return s_room;
+    }
+    WaitForSingleObject(s_wake, 100);
+  }
+  return std::nullopt;
+}
+
 void MainLoop(bool with_game)
 {
   auto next_alive = Clock::now();
@@ -392,6 +433,7 @@ std::string Utf8(const wchar_t* wide)
 struct Arguments
 {
   std::string mode, parent, game, games;
+  bool room = false;
   Engine::Options options;
 };
 
@@ -409,6 +451,11 @@ std::optional<Arguments> Read()
     if (name == "--silent")
     {
       a.options.silent = true;
+      continue;
+    }
+    if (name == "--room")
+    {
+      a.room = true;
       continue;
     }
     if (++i == count)
@@ -461,8 +508,10 @@ int Play(const Arguments& arguments)
   if (Engine::Open(arguments.options, s_window))
   {
     const bool with_game = arguments.mode == "play";
-    ok = !with_game || Engine::Boot(arguments.game);
-    if (ok)
+    const auto room = with_game && arguments.room ? WaitForRoom() : std::nullopt;
+    if (with_game && arguments.room && !room)
+      ok = s_stop || Shell::Fail("no_room", "nobody said which room");  // (asked to end before it began: that's fine)
+    else if (ok = !with_game || Engine::Boot(arguments.game, room ? &*room : nullptr); ok)
       MainLoop(with_game);
     Engine::Close();
   }

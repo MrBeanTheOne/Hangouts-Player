@@ -1,0 +1,83 @@
+diff --git a/include/wwfcConstants.h b/include/wwfcConstants.h
+index a79cd99..7c5ecb7 100644
+--- a/include/wwfcConstants.h
++++ b/include/wwfcConstants.h
+@@ -6,12 +6,7 @@
+ #define WWFC_TITLE_TYPE_DISC 0
+ #define WWFC_TITLE_TYPE_NAND 1
+ 
+-#ifndef WWFC_DOMAIN
+-#  ifdef PROD
+-#    define WWFC_DOMAIN "wiilink.ca"
+-#  else
+-#    define WWFC_DOMAIN "nwfc.wiinoma.com" // Points to localhost
+-#  endif
+-#endif
++// (Hangouts) a name nobody can have: only the player in a room knows it
++#define WWFC_DOMAIN "hangouts.test"
+ 
+ #endif // WWFC_CONSTANTS
+\ No newline at end of file
+diff --git a/patch/wwfcPatch.s b/patch/wwfcPatch.s
+index 76506d2..167bd94 100644
+--- a/patch/wwfcPatch.s
++++ b/patch/wwfcPatch.s
+@@ -303,7 +303,8 @@ GCT_STRING_END(AvailableURLOverride)
+ 
+ 
+ GCT_STRING(ADDRESS_NASWII_AC_URL + 0x4, AuthURLOverride) // 0x8027A42C
+-    .ascii  "://nas." WWFC_DOMAIN "/w1\0"
++    // (Hangouts) the patch comes from Hangouts on this PC, never from a server
++    .ascii  "://patch." WWFC_DOMAIN "/w1\0"
+ GCT_STRING_END(AuthURLOverride)
+ 
+ 
+diff --git a/stage1/wwfcStage1.cpp b/stage1/wwfcStage1.cpp
+index 59f05fd..7189207 100644
+--- a/stage1/wwfcStage1.cpp
++++ b/stage1/wwfcStage1.cpp
+@@ -1,5 +1,4 @@
+ #include <wwfcError.h>
+-#include <wwfcPayloadPublicKey.hpp>
+ #include <wwfcTypes.h>
+ 
+ #define RESTGPR_MINIMUM 22
+@@ -247,7 +246,8 @@ struct Stage1 {
+ #endif
+     };
+ 
+-#define BASE_URL_PART1 "http://nas." WWFC_DOMAIN
++// (Hangouts) from Hangouts on this PC, never from a server
++#define BASE_URL_PART1 "http://patch." WWFC_DOMAIN
+ #define BASE_URL_PART2 "/payload"
+ #define BASE_URL (BASE_URL_PART1 BASE_URL_PART2)
+ 
+@@ -308,8 +308,8 @@ struct Stage1 {
+         0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+     };
+ 
+-    const RSAPublicKey m_public_key =
+-        __builtin_bit_cast(RSAPublicKey, wwfc::PayloadPublicKey);
++    // (Hangouts) the one payload this goes with, by its hash: there's no key that could sign another
++    const u8 m_payload_hash[SHA256_DIGEST_SIZE] = {PAYLOAD_SHA256};
+ };
+ 
+ // FIPS 180-2 SHA-256 implementation
+@@ -708,8 +708,6 @@ HandleResponse(void* block, wwfc_payload_entry_t entry_override = nullptr)
+         return WL_ERROR_PAYLOAD_STAGE1_LENGTH_ERROR;
+     }
+ 
+-    memcpy(payload->salt, self->m_salt_hash, SHA256_DIGEST_SIZE);
+-
+     SHA256Context ctx;
+ 
+     BACKUP_GPR(g_context);
+@@ -721,7 +719,7 @@ HandleResponse(void* block, wwfc_payload_entry_t entry_override = nullptr)
+     );
+     u8* hash = SHA256Final();
+ 
+-    if (!RSAVerify(&self->m_public_key, payload->header.signature, hash)) {
++    if (memcmp(hash, self->m_payload_hash, SHA256_DIGEST_SIZE) != 0) {
+         return WL_ERROR_PAYLOAD_STAGE1_SIGNATURE_INVALID;
+     }
+ 

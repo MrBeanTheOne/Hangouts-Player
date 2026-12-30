@@ -14,9 +14,10 @@ exit /b 1
 :fetch
 git submodule update --init --depth 1 dolphin/upstream || exit /b 1
 git -C dolphin/upstream -c core.longpaths=true submodule update --init --recursive --depth 1 --jobs 8 || exit /b 1
-for %%p in (dolphin\patches\*.patch) do (
-  git -C dolphin/upstream apply --reverse --check ../patches/%%~nxp 2>nul || git -C dolphin/upstream apply ../patches/%%~nxp || exit /b 1
-)
+rem One after the other: some change the same file. With changes in it already it has them, or you're working on it: then it
+rem stays as it is.
+git -C dolphin/upstream diff --quiet HEAD || (echo dolphin\upstream has changes, and stays as it is& exit /b 0)
+for %%p in (dolphin\patches\*.patch) do git -C dolphin/upstream apply ../patches/%%~nxp || exit /b 1
 exit /b 0
 
 :player

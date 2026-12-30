@@ -188,7 +188,7 @@ bool Open(const Options& options, HWND window)
   return true;
 }
 
-bool Boot(const std::string& game)
+bool Boot(const std::string& game, const Room*)
 {
   s_game = game;
   if (Is("broken") || !std::filesystem::exists(reinterpret_cast<const char8_t*>(game.c_str())))

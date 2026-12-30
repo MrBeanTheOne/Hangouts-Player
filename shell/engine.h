@@ -4,6 +4,7 @@
 // What the shell needs from an emulator. One of them is linked in: dolphin.cpp or stand_in.cpp.
 #pragma once
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,14 @@ struct Options
   std::vector<std::string> sets;
 };
 
+// A game with others: Hangouts' end of it, and which console of the room this one is.
+struct Room
+{
+  int port = 0;
+  std::array<unsigned char, 32> secret{};
+  std::array<unsigned char, 4> address{};
+};
+
 // Who it is, for `hello`.
 const char* Name();
 std::string Version();
@@ -43,7 +52,8 @@ bool List(const Options& options, const std::string& folder);
 
 // Its folder, its settings, the controllers. False: it has said why (Shell::Fail).
 bool Open(const Options& options, HWND window);
-bool Boot(const std::string& game);
+// `room`: null for a game alone.
+bool Boot(const std::string& game, const Room* room);
 State Now();
 // In %, while it runs.
 double Speed();

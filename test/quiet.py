@@ -477,6 +477,26 @@ def lists(_):
     check("refuses half its arguments", n.until("error")["code"] == "arguments" and n.p.wait(5) == 1)
 
 
+def room(parent):
+    """A game with others: it waits for the way there, and only a game with a patch goes on."""
+    way = dict(port=50312, secret="ab" * 32, address="7f012c02")
+    p = Player("play", "--parent", parent.hwnd, "--game", LOOP, "--room", data=DATA + "5")
+    p.until("hello")
+    for wrong in (dict(way, port=0), dict(way, secret="ab"), dict(way, secret="zz" * 32), dict(way, address="7f012c"), {}):
+        p.tell("room", **wrong)
+    time.sleep(1.5)
+    check("in a room it waits until it's told a whole way", not [e for e in p.seen if e["ev"] in ("started", "error")] and p.p.poll() is None)
+    p.tell("room", **way)
+    if WHICH == "stand-in":
+        p.until("started")
+        check("and then starts", p.end() == 0)
+    else:
+        check("and a game without a patch goes no further", p.until("error")["code"] == "cant_play_together" and p.p.wait(10) == 1)
+    q = Player("play", "--parent", parent.hwnd, "--game", LOOP, "--room", data=DATA + "5")
+    q.until("hello")
+    check("who doesn't want to wait any more can go", q.end() == 0)
+
+
 def stand_in(parent):
     for name, want in (("crash", 0xC0000005), ("over", 0), ("broken", 1)):
         p = play(parent, game=os.path.join(GAMES, name + ".standin"))
@@ -517,7 +537,7 @@ make_games()
 before = registry()
 home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os.path.expanduser("~"), "Documents", "Dolphin Emulator")]
 had = [os.path.exists(h) for h in home]
-together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()))
+together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (room, Parent()))
 if WHICH == "stand-in":
     together((stand_in, Parent()))
 together(*[(lane, n) for n in range(4)])
