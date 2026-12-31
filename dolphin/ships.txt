@@ -1,8 +1,31 @@
 # What goes out beside the program: where to in out/dolphin, where from in this folder. build.cmd copies it, and whoever
 # packs it checks against it. Folders first.
-Sys                                         upstream\Data\Sys
+# Of Sys only what this program reads. Themes, Sounds, totaldb.dsy, ApprovedInis.json and the pictures in Resources are for
+# Dolphin's own window and its achievements, which aren't built.
+Sys\GameSettings                            upstream\Data\Sys\GameSettings
+Sys\GC                                      upstream\Data\Sys\GC
+Sys\Load                                    upstream\Data\Sys\Load
+Sys\Profiles                                upstream\Data\Sys\Profiles
+Sys\Shaders                                 upstream\Data\Sys\Shaders
+Sys\Wii                                     upstream\Data\Sys\Wii
 rooms                                       rooms\rooms
 LICENSES                                    upstream\LICENSES
+Sys\codehandler.bin                         upstream\Data\Sys\codehandler.bin
+Sys\triforcetdb-en.txt                      upstream\Data\Sys\triforcetdb-en.txt
+Sys\wiitdb-de.txt                           upstream\Data\Sys\wiitdb-de.txt
+Sys\wiitdb-en.txt                           upstream\Data\Sys\wiitdb-en.txt
+Sys\wiitdb-es.txt                           upstream\Data\Sys\wiitdb-es.txt
+Sys\wiitdb-fr.txt                           upstream\Data\Sys\wiitdb-fr.txt
+Sys\wiitdb-it.txt                           upstream\Data\Sys\wiitdb-it.txt
+Sys\wiitdb-ja.txt                           upstream\Data\Sys\wiitdb-ja.txt
+Sys\wiitdb-ko.txt                           upstream\Data\Sys\wiitdb-ko.txt
+Sys\wiitdb-nl.txt                           upstream\Data\Sys\wiitdb-nl.txt
+Sys\wiitdb-pt.txt                           upstream\Data\Sys\wiitdb-pt.txt
+Sys\wiitdb-ru.txt                           upstream\Data\Sys\wiitdb-ru.txt
+Sys\wiitdb-zh_CN.txt                        upstream\Data\Sys\wiitdb-zh_CN.txt
+Sys\wiitdb-zh_TW.txt                        upstream\Data\Sys\wiitdb-zh_TW.txt
+Sys\Resources\OSD_Font.ttf                  upstream\Data\Sys\Resources\OSD_Font.ttf
+Sys\Resources\OSD_Font_VeraMono_Copyright.txt  upstream\Data\Sys\Resources\OSD_Font_VeraMono_Copyright.txt
 COPYING                                     upstream\COPYING
 ABOUT.txt                                   ABOUT.txt
 Sys\GameSettings\RMCE01r0.ini               rooms\ini\RMCE01r0.ini

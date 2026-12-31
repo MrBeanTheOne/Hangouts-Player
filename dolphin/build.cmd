@@ -39,7 +39,7 @@ set JOBS=%2
 if "%JOBS%"=="" set JOBS=8
 start "" /belownormal /b /wait ninja -C build\dolphin -j %JOBS% hangouts-player-dolphin
 if errorlevel 1 exit /b 1
-if not exist out\dolphin mkdir out\dolphin
+if not exist out\dolphin\Sys\Resources mkdir out\dolphin\Sys\Resources
 rem What goes with it, each line: where to, where from. Folders come first, they're made the same as their source.
 for /f "usebackq eol=# tokens=1,2" %%a in ("dolphin\ships.txt") do (
   if exist "dolphin\%%b\" (
