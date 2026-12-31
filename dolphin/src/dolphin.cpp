@@ -640,7 +640,8 @@ void WatchStalls()
 constexpr int NOTES_MAX = 50;
 
 // Dolphin can't open a file of the console's and asks whether to try again: yes for five seconds, as another program may
-// have it for a moment. It would ask for ever, also when the file is gone.
+// have it for a moment. It would ask for ever, also when the file is gone. But a running game waits as long as it takes: its
+// own save can't be out of reach on a real console, and what it does then nobody knows.
 bool TryAgain(const std::string& text)
 {
   thread_local std::string last;
@@ -650,7 +651,7 @@ bool TryAgain(const std::string& text)
     began = now;
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   asked = Clock::now();
-  return now - began < std::chrono::seconds(5);
+  return Core::IsRunning(System()) || now - began < std::chrono::seconds(5);
 }
 
 // `own`: what runs beside a game, or beside another one of these, has a folder of Dolphin's to itself below the data folder.
