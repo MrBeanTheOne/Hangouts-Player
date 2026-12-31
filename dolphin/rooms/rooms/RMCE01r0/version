@@ -1,4 +1,4 @@
 1 765dfc4d
-# The number goes up only when two versions of this patch, or of the player with it, can no longer play with each other:
-# Hangouts lets only people with the same one into a room. Then the start of the SHA-256 of `payload`: whoever changes the patch
-# has to decide, "the same number or a new one", or it can't be released.
+# The number goes up when two versions of this patch, or of the player with it, can no longer play with each other, or when the
+# old one has a hole that others in the room can use. For nothing else: Hangouts lets only people with the same number into a
+# room. Then the start of the SHA-256 of `payload`: whoever changes the patch has to decide, or it can't be released.
