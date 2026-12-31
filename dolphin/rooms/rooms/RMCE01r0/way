@@ -6,11 +6,10 @@ pages 809bd508
 # the title; the licences
 57 menus south
 65 menus south
-# making the first one: a face, "is that OK?", ready, a note. Later the same pages may ask whether to delete one
+# making the first one: a face, "is that OK?", ready, a note (51). Later the same pages may ask whether to delete one
 60 first any south
 52 first south
 66 first south
-51 first south
 # the main menu: down to "Nintendo WFC"
 5a menus left_down south
 # what is sent where, and up to "Permit": with "Prohibit" the game plays nothing online. It goes to the room's game server
@@ -23,6 +22,8 @@ pages 809bd508
 8c menus south
 # "You were disconnected", or a login that failed. Right after it the next one may fail, too: the game was still signed in
 89 home south
+# a note with nothing but an OK. After a race: "You were disconnected", for the one who stayed and wanted the next race alone
+51 home south
 # driver, kart, drift; who's there, vote or random, cup, course
 6b yours
 6c yours
