@@ -140,7 +140,7 @@ For consoles whose games play over the network. **The console reaches Hangouts a
 - The game's sockets sit on 127.0.0.1 and hear nobody but Hangouts' port. No waiting for connections, no pings, no other kinds of socket.
 - **The game learns nothing of this PC:** its own address is the one in `room`, its network ends with 0, its gateway with 254.
 - **Names:** `patch.hangouts.test` is the room's number 253, every other name under `.hangouts.test` its number 254. No other names exist, and nobody is asked about one.
-- **Number 254 is the game server** of this room. **Number 253, port 80, is Hangouts itself:** it answers `GET /name` or `POST /name` with the file `name` from the folder `rooms\<game>` beside the player's program, where a game's patch lies. `<game>` is the `id` and the `revision` from the list, as in `ABCD01r0`. Such names are small letters and digits.
+- **Number 254 is the game server** of this room. **Number 253, port 80, is Hangouts itself:** it answers `GET /name` or `POST /name` with the file `name` from the folder `rooms\<game>` beside the player's program, where a game's patch lies. `<game>` is the `id` and the `revision` from the list, as in `ABCD01r0`. Such names are small letters and digits. One of the files is `version`, with a number that goes up only when two versions can't play with each other: Hangouts lets only people with the same one into a room.
 - Hangouts drops whatever goes anywhere else, and a packet of another player's to a port this game hasn't used itself.
 
 **The way to the others** goes through the game's own menus. The player presses its buttons there and says where it is:
