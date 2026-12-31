@@ -48,6 +48,7 @@ One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin
 | `{"ev":"key","key":"escape"}` | One of Hangouts' keys was pressed while the game had the keyboard: `escape`, `f11`. Or `menu`: the controller's left small button (View, Create, minus), at any time |
 | `{"ev":"note","text":"..."}` | Something the emulator would have shown in a message box. For the log |
 | `{"ev":"error","code":"cant_open","text":"..."}` | It can't go on, and ends. Hangouts has its own words for each code; `text` is for the log |
+| `{"ev":"crashed","kind":"pad","seconds":6,"step":0,"code":"c0000005","at":["hangouts-player-dolphin.exe+1a2b3c","KERNEL32.DLL+2e8d7"]}` | It has crashed. For the log. `kind`: `play`, `pad` or `list`. `seconds`: since its start. `step`: how far it was with ending, 0 for not yet (`shell.h`, `Step`). `at`: the place, then its callers, each a module's file name and how far into it, `?` for none. No path, nothing of the game's and nothing of the person's. It comes twice, first with the place alone, as the callers may not be found any more. Then the process ends, with Windows' own exit code |
 | `{"ev":"ended"}` | The last one. The game is over, by itself or after `stop` |
 
 **`can`:**

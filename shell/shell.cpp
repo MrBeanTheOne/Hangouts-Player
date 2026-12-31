@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdint>
 #include <mutex>
@@ -19,6 +21,7 @@
 #include <thread>
 
 #include <Windows.h>
+#include <Psapi.h>
 #include <shellapi.h>
 
 #include "engine.h"
@@ -61,6 +64,124 @@ std::queue<picojson::object> s_commands;
 std::optional<Engine::Room> s_room;  // under the same lock
 
 std::atomic<Shell::Step> s_at = Shell::Step::Before;
+
+// ---- a crash ----
+
+// All that comes back from somebody else's PC is Hangouts' log, so a player that crashes says where. What may be broken by
+// then isn't used: no memory is asked for, and none of our locks.
+const ULONGLONG s_born = GetTickCount64();
+std::atomic<const char*> s_kind = "";  // play, pad or list
+constexpr int CALLERS = 20;
+
+struct Line
+{
+  char text[2048];
+  size_t size = 0;
+
+  void Add(std::string_view more)
+  {
+    for (const char c : more)
+    {
+      if (size < sizeof(text))
+        text[size++] = c;
+    }
+  }
+  void Add(ULONGLONG number, int base)
+  {
+    char digits[24];
+    Add(std::string_view(digits, std::to_chars(digits, digits + sizeof(digits), number, base).ptr));
+  }
+  // A module's file name, without its folder, and how far into it. "?": in none, as the game's own code is.
+  void AddPlace(DWORD64 at)
+  {
+    void* module = nullptr;
+    if (!RtlPcToFileHeader(reinterpret_cast<void*>(at), &module))
+      return Add("?");
+    wchar_t name[64] = {};
+    // (this one reads Windows' list of modules without its lock, which the crash may have left taken)
+    K32GetModuleBaseNameW(GetCurrentProcess(), static_cast<HMODULE>(module), name, static_cast<DWORD>(std::size(name) - 1));
+    for (const wchar_t* c = name; *c; ++c)
+    {
+      const char plain = *c > ' ' && *c < 0x7F && *c != '"' && *c != '\\' ? static_cast<char>(*c) : '_';
+      Add(std::string_view(&plain, 1));
+    }
+    Add("+");
+    Add(at - reinterpret_cast<DWORD64>(module), 16);
+  }
+};
+
+void AddCallers(Line& line, CONTEXT here)
+{
+  __try
+  {
+    for (int i = 0; i < CALLERS; ++i)
+    {
+      DWORD64 module = 0, frame = 0;
+      void* data = nullptr;
+      if (RUNTIME_FUNCTION* const function = RtlLookupFunctionEntry(here.Rip, &module, nullptr))
+      {
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, module, here.Rip, function, &here, &data, &frame, nullptr);
+      }
+      else  // one that has nothing on the stack but the way back
+      {
+        here.Rip = *reinterpret_cast<const DWORD64*>(here.Rsp);
+        here.Rsp += sizeof(DWORD64);
+      }
+      if (!here.Rip)
+        return;
+      line.Add(",\"");
+      line.AddPlace(here.Rip);
+      line.Add("\"");
+    }
+  }
+  __except (EXCEPTION_EXECUTE_HANDLER)
+  {
+  }
+}
+
+void SayCrash(DWORD code, const CONTEXT& here)
+{
+  static std::atomic<bool> said = false;
+  if (said.exchange(true))
+    return;
+  // First the place alone, then once more with its callers: looking for them reads a stack that may be broken.
+  for (const bool callers : {false, true})
+  {
+    static Line line;
+    line.size = 0;
+    line.Add(R"({"ev":"crashed","kind":")");
+    line.Add(s_kind.load());
+    line.Add(R"(","seconds":)");
+    line.Add((GetTickCount64() - s_born) / 1000, 10);
+    line.Add(R"(,"step":)");
+    line.Add(static_cast<ULONGLONG>(s_at.load()), 10);
+    line.Add(R"(,"code":")");
+    line.Add(code, 16);
+    line.Add(R"(","at":[")");
+    line.AddPlace(here.Rip);
+    line.Add("\"");
+    if (callers)
+      AddCallers(line, here);
+    line.Add("]}\n");
+    DWORD written = 0;
+    WriteFile(s_out, line.text, static_cast<DWORD>(line.size), &written, nullptr);
+  }
+}
+
+// After it Windows goes on as without it: its own report, and the crash's code as the exit code.
+LONG WINAPI Crashed(EXCEPTION_POINTERS* what)
+{
+  SayCrash(what->ExceptionRecord->ExceptionCode, *what->ContextRecord);
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
+// The runtime gives up by itself, as after an exception that nobody caught in a thread. That doesn't come by the other one.
+void Aborted(int)
+{
+  CONTEXT here;
+  RtlCaptureContext(&here);
+  SayCrash(static_cast<DWORD>(STATUS_FATAL_APP_EXIT), here);
+}
 
 void AskToStop()
 {
@@ -635,6 +756,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
   // closes the handle it had.)
   DuplicateHandle(GetCurrentProcess(), GetStdHandle(STD_OUTPUT_HANDLE), GetCurrentProcess(), &s_out, 0,
                   FALSE, DUPLICATE_SAME_ACCESS);
+  SetUnhandledExceptionFilter(Crashed);
+  std::signal(SIGABRT, Aborted);
   FILE* nothing = nullptr;
   freopen_s(&nothing, "NUL", "w", stdout);
   s_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -651,7 +774,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
        {"players", Json(Engine::Players())}});
 
   int result = 1;
-  if (const auto arguments = Read(); !arguments)
+  const auto arguments = Read();
+  for (const char* const kind : {"play", "pad", "list"})
+  {
+    if (arguments && arguments->mode == kind)
+      s_kind = kind;
+  }
+  if (!arguments)
     Shell::Fail("arguments", "see PLAYER.md");
   else if (arguments->mode == "list")
   {

@@ -24,7 +24,7 @@ Point `upstream` at the new tag, fetch, change `DOLPHIN` in `src/version.h` and 
 
 Look for new sockets and web requests in it, and check that `patches` still closes them all. New libraries go into `ships.txt`, and so does whatever is new in `Data\Sys` and read by the program: only what's named there goes out.
 
-**Every player that goes out has a number of its own:** `OURS` goes up by one each time. Hangouts keeps each number in a folder of its own.
+**Every player that goes out has a number of its own:** `OURS` goes up by one each time. Hangouts keeps each number in a folder of its own. **Keep its `build\dolphin\pdb` for as long as somebody may have it:** a player that crashes says only `module+offset`, and `python test\where.py <exe> <offset>...` finds the function with that file.
 
 ## Licence
 What's here is under the GNU General Public License, version 2 or later, as most of Dolphin is. **The built program as a whole is under version 3:** it links mbedTLS (Apache 2.0), which fits only with that. WiiLink's patcher is offered under a licence of its own or the GPL, version 2 or later, but not both: here it's the GPL. `out\dolphin` has the texts in `LICENSES`, and `ABOUT.txt` says where the source is.

@@ -501,12 +501,41 @@ def beside(parent):
     check("a console's file that can't be opened holds it up for a while, not for ever", held != W.HANDLE(-1).value and 4 < came < 12 and p.end() == 0, f"{came:.1f} s")
 
 
-def stranger(_):
-    """Another program's thread in the player before its own first step, as overlays and antivirus programs do it."""
+def threads_of_others():
+    """Windows' own calls for a thread in another process."""
     k = C.WinDLL("kernel32")
     k.GetProcAddress.restype, k.GetProcAddress.argtypes = C.c_void_p, [W.HMODULE, C.c_char_p]
     k.GetModuleHandleW.restype = W.HMODULE
     k.CreateRemoteThread.restype, k.CreateRemoteThread.argtypes = W.HANDLE, [W.HANDLE, C.c_void_p, C.c_size_t, C.c_void_p, C.c_void_p, W.DWORD, C.c_void_p]
+    k.K32EnumProcessModules.argtypes = [W.HANDLE, C.c_void_p, W.DWORD, C.c_void_p]
+    return k
+
+
+def crashes(parent):
+    """A thread of ours runs one instruction of the program that reads where nothing is: the player has to name that very place."""
+    k = threads_of_others()
+    k.SetErrorMode(2)  # no report of Windows' for these, and no dump
+    exe = open(EXE, "rb").read()
+    head = struct.unpack_from("<I", exe, 0x3C)[0]
+    count, optional = struct.unpack_from("<H", exe, head + 6)[0], struct.unpack_from("<H", exe, head + 20)[0]
+    parts = [struct.unpack_from("<8sIIII", exe, head + 24 + optional + 40 * i) for i in range(count)]
+    _, _, rva, size, raw = next(p for p in parts if p[0].startswith(b".text"))
+    reads = rva + exe.index(b"\x48\x8b\x01\xc3", raw, raw + size) - raw  # mov rax, [rcx]; ret
+    for kind, args in (("play", ("--parent", parent.hwnd, "--game", LOOP)), ("pad", ("--parent", parent.hwnd)), ("list", ("--games", GAMES))):
+        p = Player(kind, *args, data=DATA + "crash" + kind)
+        p.until({"play": "started", "pad": "alive", "list": "hello"}[kind])
+        base = C.c_void_p()  # the first module is the program
+        k.K32EnumProcessModules(int(p.p._handle), C.byref(base), 8, C.byref(W.DWORD()))
+        k.CreateRemoteThread(int(p.p._handle), None, 0, base.value + reads, 0x10, 0, None)
+        first, second = p.until("crashed"), p.until("crashed")
+        code, place = p.p.wait(10) & 0xFFFFFFFF, f"{os.path.basename(EXE)}+{reads:x}"
+        check(f"{kind}: says where it crashed", first["at"] == [place] == second["at"][:1] and second["at"][1].upper().startswith("KERNEL32.DLL+")
+              and (first["kind"], first["code"], first["step"]) == (kind, "c0000005", 0) and first["seconds"] < 20 and code == 0xC0000005, first, second["at"], f"exit {code:#x}")
+
+
+def stranger(_):
+    """Another program's thread in the player before its own first step, as overlays and antivirus programs do it."""
+    k = threads_of_others()
     sleep = k.GetProcAddress(k.GetModuleHandleW("kernel32"), b"Sleep")  # at the same place in every program
     p = subprocess.Popen([EXE, "list", "--data", DATA + "stranger", "--games", GAMES], stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=4)  # suspended
     came = k.CreateRemoteThread(int(p._handle), None, 0, sleep, None, 0, None)
@@ -671,7 +700,7 @@ make_games()
 before = registry()
 home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os.path.expanduser("~"), "Documents", "Dolphin Emulator")]
 had = [os.path.exists(h) for h in home]
-together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (room, Parent()), (menus, None), (beside, Parent()), (stranger, None))
+together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (room, Parent()), (menus, None), (beside, Parent()), (stranger, None), (crashes, Parent()))
 if WHICH == "stand-in":
     together((stand_in, Parent()))
 together(*[(lane, n) for n in range(4)])
