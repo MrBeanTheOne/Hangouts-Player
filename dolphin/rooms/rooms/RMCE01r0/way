@@ -1,18 +1,19 @@
 # The way through this game's menus into its room, for dolphin.cpp ("the way into a room"). Which page is up says what to press.
 # First where the game keeps its pages. Then each page: its number, where that is for Hangouts (PLAYER.md, "The way to the
-# others"; `-`: it comes up anywhere and says nothing about that), and the buttons, one after the other. `any`: right, up to four
-# times. No button: it goes on by itself.
+# others"), and the buttons, one after the other. `any`: right, up to four times. No button: it goes on by itself.
+# Two more words: `-`, it comes up anywhere and says nothing about where that is; `first`, only on the way right after the start.
 pages 809bd508
-# the title; the licences, and for a new one a face, "is that OK?", ready, a note
+# the title; the licences
 57 menus south
 65 menus south
-60 menus any south
-52 menus south
-66 menus south
-51 menus south
+# making the first one: a face, "is that OK?", ready, a note. Later the same pages may ask whether to delete one
+60 first any south
+52 first south
+66 first south
+51 first south
 # the main menu: down to "Nintendo WFC"
 5a menus left_down south
-# what is sent where, and up to "Permit"
+# what is sent where, and up to "Permit": with "Prohibit" the game plays nothing online. It goes to the room's game server
 85 menus south
 86 menus left_up south
 # please wait; a message, such as the server's greeting; Worldwide; VS
@@ -20,8 +21,8 @@ pages 809bd508
 4d - south
 8b menus south
 8c menus south
-# "You were disconnected". Right after that a login fails once: the game was still signed in
-89 menus south
+# "You were disconnected", or a login that failed. Right after it the next one may fail, too: the game was still signed in
+89 home south
 # driver, kart, drift; who's there, vote or random, cup, course
 6b yours
 6c yours

@@ -499,7 +499,7 @@ def room(parent):
 
 def paged_disc(steps):
     """A GameCube disc whose program keeps menus in memory as `PageUp` reads them, one page after the other. A step is the
-    part of the game, the page, and what turns it: a button (as the console sees it), or 0: a second and a half."""
+    part of the game, the page, and what turns it: a button (as the console sees it), or that many seconds."""
     base, data, table = 0x81200000, 0x81200800, 0x81200D00
     lis, ori, li = (lambda r, v: 0x3C000000 | r << 21 | v), (lambda r, v: 0x60000000 | r << 21 | r << 16 | v), (lambda r, v: 0x38000000 | r << 21 | v)
     stw, lwz = (lambda r, d, a: 0x90000000 | r << 21 | a << 16 | d), (lambda r, d, a: 0x80000000 | r << 21 | a << 16 | d)
@@ -514,7 +514,7 @@ def paged_disc(steps):
     code += both(10, 0xCC000000) + both(11, table) + both(12, data)
     code += [li(5, 0x0F06), 0xB0AA2000]  # the video output runs: with it the console reads its controllers
     step = len(code)
-    code += [lwz(5, 0, 11), stw(5, 0x10, 12), lwz(5, 4, 11), stw(5, 0x404, 12), lwz(8, 8, 11), 0x396B000C]
+    code += [lwz(5, 0, 11), stw(5, 0x10, 12), lwz(5, 4, 11), stw(5, 0x404, 12), lwz(8, 8, 11), lwz(4, 12, 11), 0x396B0010]
     free = len(code)
     code += [lwz(6, 0x6404, 10), 0x74C70F00, to(free + 2, free, NOT)]  # until no button is down
     code += [mftb(9), 0x2C080000]
@@ -523,14 +523,14 @@ def paged_disc(steps):
     code += [lwz(6, 0x6404, 10), 0x7CC74039, to(held + 2, held, EQUAL)]
     code.append(to(len(code), step, ALWAYS))
     code[held - 1] = to(held - 1, len(code), EQUAL)
-    code += both(7, 40_500_000 * 3 // 2)  # its clock goes at 40.5 MHz
     waits = len(code)
-    code += [mftb(6), 0x7CC93050, 0x7C063840, to(waits + 3, waits, LESS), to(waits + 4, step, ALWAYS)]
+    code += [mftb(6), 0x7CC93050, 0x7C062040, to(waits + 3, waits, LESS), to(waits + 4, step, ALWAYS)]
     image = bytearray(0x1000)
     put = lambda at, *words: struct.pack_into(f">{len(words)}I", image, at - base, *words)
     put(base, *code)
     put(data, data + 4, section), put(section + 0x354, page), put(page + 8, 4)
-    put(table, *(w for s in steps for w in s))
+    # (its clock goes at 40.5 MHz)
+    put(table, *(w for part, page, turns in steps for w in (part, page, *((0, int(turns * 40_500_000)) if turns < 100 else (turns, 0)))))
     disc = bytearray(0x2460) + image
     disc[0:6], disc[0x20:0x24] = b"GPGE01", b"Page"
     struct.pack_into(">I", disc, 0x1C, 0xC2339F3D), struct.pack_into(">III", disc, 0x2450, base, len(image), 0)
@@ -557,12 +557,15 @@ def menus(_):
     os.link(EXE, os.path.join(own, "player.exe")), _winapi.CreateJunction(os.path.join(ROOT, "out", WHICH, "Sys"), os.path.join(own, "Sys"))
     open(os.path.join(release, "payload"), "w").close()
     with open(os.path.join(release, "way"), "w") as way:
-        way.write("# page, where, buttons\npages 81200800\n57 menus south\n5a menus north south\n50 -\n6b yours\n8f waiting\n40 race\n")
-    A, Y, B = 0x01000000, 0x08000000, 0x02000000
+        way.write("# page, where, buttons\npages 81200800\n57 menus south\n52 first south\n5a menus north south\n50 -\n6b yours\n8f waiting\n40 race\n89 home south\n")
+    A, Y = 0x01000000, 0x08000000
     game = os.path.join(HERE, "pages.iso")
-    # (the page where one waits shows for a moment between two choices, too; and "please wait" anywhere)
-    steps = [(1, 0x57, A), (1, 0x5A, Y), (1, 0x5A, A), (2, 0x50, 0), (2, 0x6B, 0), (2, 0x8F, 0), (2, 0x6B, 0), *[(2, 0x8F, 0)] * 3,
-             (3, 0x50, 0), (3, 0x40, 0), (1, 0x5A, Y), (1, 0x5A, A), (2, 0x99, B)]
+    # "Please wait" may come up often and anywhere, and the page where one waits shows for a moment between two choices, too.
+    # A message that the game has lost the others is the way home wherever it comes. And the page that makes a licence at the
+    # first start (52) may ask something else later: it's left to the person then.
+    steps = [(1, 0x57, A), (1, 0x52, A), *[(1, 0x50, 0.2), (1, 0x77, 0.2)] * 7, (1, 0x5A, Y), (1, 0x5A, A), (2, 0x50, 1), (2, 0x6B, 1),
+             (2, 0x8F, 1.5), (2, 0x6B, 1), (2, 0x8F, 4), (3, 0x50, 1), (3, 0x40, 1), (3, 0x89, A), (1, 0x5A, Y), (1, 0x5A, A),
+             (1, 0x52, A), (2, 0x6B, 60)]
     open(game, "wb").write(paged_disc(steps))
 
     def go(n, name, pad):
@@ -578,7 +581,7 @@ def menus(_):
             p.until("alive")
         check("and waits there", said(p)[-1] == "home")
         p.tell("join"), p.until("room", at="menus"), p.until("room", 25, at="by_hand")
-        check("once more when it's told, and lets go of a page it doesn't know", True)
+        check("once more when it's told, and leaves to the person what it can't know", said(p)[-2:] == ["menus", "by_hand"], said(p))
         name = open(os.path.join(DATA + "menus0", "Wii", "hangouts", "name"), "rb").read().decode("utf-16-be")
         check("the name: ten letters, and what the game can't show is a ?", name == "Zo\u00eb ?? Qui", ascii(name))
         q.until("room", 40, at="by_hand")

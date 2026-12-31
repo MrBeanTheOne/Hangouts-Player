@@ -701,7 +701,7 @@ bool AloneInItsJob()
 // page is up says what to press.
 struct Page
 {
-  std::string at;                    // PLAYER.md, "The way to the others"; "-": says nothing about that
+  std::string at;                    // PLAYER.md, "The way to the others"; "-" and "first" are explained in the file
   std::vector<std::string> buttons;  // one after the other; none: it goes on by itself
 };
 
@@ -715,7 +715,8 @@ struct Way
   std::pair<u32, u32> up;  // the page that stands: its part of the game, and its number. 0: none does right now
   Clock::time_point since, pressed, next;
   std::vector<std::string> buttons;  // still to press for this page
-  std::map<u32, int> came;  // how often each page that it knows has come up on this way
+  std::map<u32, int> came;  // how often each page with something to press has come up on this way
+  bool first = true;  // the way right after the start
 };
 
 std::optional<Way> s_way;
@@ -829,17 +830,16 @@ void Walk()
     return Going(false);
 
   const auto up = PageUp(way.where);
-  if (std::exchange(way.up, up) != up)
-  {
+  const bool turned = std::exchange(way.up, up) != up;
+  if (turned)
     way.since = now, way.pressed = {}, way.buttons.clear();
-    if (way.pages.contains(up.second))
-      ++way.came[up.second];
-  }
   const auto page = way.pages.find(up.second);
-  const bool known = page != way.pages.end();
-  const std::string at = known ? page->second.at : "-";
+  const bool known = page != way.pages.end() && (way.first || page->second.at != "first");
+  const std::string at = !known ? "-" : page->second.at == "first" ? "menus" : page->second.at;
+  if (turned && known && !page->second.buttons.empty())
+    ++way.came[up.second];
 
-  if (at != "menus" && at != "-")  // the person's
+  if (at != "menus" && at != "-" && at != "home")  // the person's
   {
     s_going = false;
     way.section = up.first;
@@ -849,6 +849,8 @@ void Walk()
   }
   if (!s_going)
   {
+    if (at == "home")
+      SayAt(at);
     // The menus again after that: the game has gone home. In the same part of the game it's the person who went back.
     if (at == "menus" && way.at != "by_hand" && way.at != "home")
       SayAt(up.first == way.section ? "by_hand" : "home");
@@ -1385,7 +1387,7 @@ void ResetOptions()
 void Join()
 {
   if (s_way && (s_way->at == "home" || s_way->at == "by_hand"))
-    Going(true);
+    s_way->first = false, Going(true);
 }
 
 void Resized()
