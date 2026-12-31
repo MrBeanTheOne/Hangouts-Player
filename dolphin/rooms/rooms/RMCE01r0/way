@@ -10,7 +10,7 @@ pages 809bd508
 60 first any south
 52 first south
 66 first south
-# the main menu: down to "Nintendo WFC"
+# the main menu: down to playing with others
 5a menus left_down south
 # what is sent where, and up to "Permit": with "Prohibit" the game plays nothing online. It goes to the room's game server
 85 menus south

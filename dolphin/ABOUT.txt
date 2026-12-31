@@ -6,7 +6,9 @@ Plays GameCube and Wii games inside Hangouts, with the engine of the Dolphin emu
 Changed from Dolphin for Hangouts, December 2026: it draws into Hangouts' window, is told what to do over a pipe, and a
 game gets no network, or in a room one that leads to Hangouts alone. How the consoles are emulated is unchanged.
 
-Playing together: a changed WiiLink WFC patch (https://wfc.wiilink.ca), in the folder `rooms`.
+Playing together: a changed WiiLink WFC patch (https://wfc.wiilink.ca), in the folder `rooms`, under the GNU General
+Public License: LICENSES/library-wfc-patcher-wii.txt. The game server of a room is a changed WiiLink server, under the GNU
+Affero General Public License, version 3. Its source: https://github.com/MrBeanTheOne/Hangouts-Game-Server
 
 This program as a whole comes under the GNU General Public License, version 3: LICENSES/GPL-3.0.txt. Most of its parts
 allow later or earlier versions too, or have licences of their own: COPYING and LICENSES. It comes WITHOUT ANY WARRANTY.

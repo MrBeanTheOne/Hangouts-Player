@@ -1,28 +1,17 @@
+WiiLink WFC Patcher for Wii, changed for Hangouts in December 2026
+https://github.com/WiiLink24/wfc-patcher-wii
+
 Copyright (c) 2023-2026 WiiLink
+Credit to WiiLink WFC - https://wfc.wiilink.ca
 
-This software is provided 'as-is', without any express or implied warranty.
-In no event will the authors be held liable for any damages arising from the
-use of this software.
+WiiLink makes it available under a licence of its own, or under the GNU General Public License, version 2 or any later
+version. Hangouts has chosen the GNU General Public License, version 2 or any later version: GPL-2.0-or-later.txt and
+GPL-3.0.txt beside this file. It comes WITHOUT ANY WARRANTY.
 
-Permission to use, copy, modify, and/or distribute this software for any
-purpose with or without fee is hereby granted, provided that the following
-conditions are met:
+Its source, with every change: https://github.com/MrBeanTheOne/Hangouts-Player, in the folder dolphin/rooms.
 
-1. The origin of this software must not be misrepresented; you must not claim
-that you wrote the original software. If you use this software in a product,
-an acknowledgment along with a link to this software's website (see the
-following example) in the product documentation is required.
-Online communications credit to WiiLink WFC - https://wfc.wiilink.ca
 
-2. Neither the name of the copyright holder nor the names of its contributors
-may be used to endorse or promote products derived from this software without
-specific prior written permission.
-
-3. Altered source versions must be plainly marked as such, and must not be
-misrepresented as being the original software.
-
-4. This notice may not be removed or altered from any source distribution.
-
+The hash function in its first stage:
 
 Copyright (C) 2005, 2007 Olivier Gay <olivier.gay@a3.epfl.ch>
 All rights reserved.
