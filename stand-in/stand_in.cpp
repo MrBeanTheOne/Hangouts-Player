@@ -9,6 +9,9 @@
 //   broken  can't be opened                      over    ends by itself after 3 s
 //   slow    runs at 40 %                         wide    16:9 (else 4:3)
 //   tone    sounds: 1 kHz, quietly (the others make no sound)
+// In a room it's on its way for 6 s, 2 s each at `menus`, `yours` and `waiting`, and then in its race. With
+//   home    in its name it's sent home after 3 s of that, until `join`; with
+//   hand    it lets go of the menus after 1 s, until `join`
 
 #include <algorithm>
 #include <chrono>
@@ -42,6 +45,9 @@ bool s_silent = false;
 Engine::State s_state = Engine::State::Starting;
 Clock::time_point s_booted;
 double s_seconds = 0;  // of play, without the pauses
+double s_joined = 0;   // when it set out for the others
+bool s_room = false, s_again = false;
+std::string s_at;
 Clock::time_point s_last;
 Shell::Option s_sharpness = {"sharpness", {"1x", "2x"}, "1x"};
 Shell::Option s_shape = {"shape", {"auto", "fill"}, "auto"};
@@ -137,7 +143,7 @@ std::string Commit()
 }
 std::vector<std::string> Can()
 {
-  return {"options", "lends"};
+  return {"options", "lends", "rooms"};
 }
 int Players()
 {
@@ -188,9 +194,15 @@ bool Open(const Options& options, HWND window)
   return true;
 }
 
-bool Boot(const std::string& game, const Room*)
+void Join()
+{
+  if (s_at == "home" || s_at == "by_hand")
+    s_joined = s_seconds, s_again = true;
+}
+bool Boot(const std::string& game, const Room* room)
 {
   s_game = game;
+  s_room = room;
   if (Is("broken") || !std::filesystem::exists(reinterpret_cast<const char8_t*>(game.c_str())))
     return Shell::Fail("cant_open", "broken on purpose, or not there");
   DXGI_SWAP_CHAIN_DESC desc = {};
@@ -235,6 +247,15 @@ void Poll()
   {
     s_seconds += std::chrono::duration<double>(now - s_last).count();
     Draw();
+    if (s_room)
+    {
+      const double on = s_seconds - s_joined;
+      const char* at = on < 2 ? "menus" : on < 4 ? "yours" : on < 6 ? "waiting" : "race";
+      if (!s_again && ((on > 9 && Is("home")) || (on > 1 && Is("hand"))))
+        at = Is("home") ? "home" : "by_hand";
+      if (std::exchange(s_at, at) != at)
+        Shell::Say({{"ev", Json("room")}, {"at", Json(at)}});
+    }
     if (s_seconds > 3 && Is("crash"))
       TerminateProcess(GetCurrentProcess(), 0xC0000005);
     if (s_seconds > 3 && Is("over"))

@@ -22,7 +22,7 @@ dolphin\build.cmd fetch
 dolphin\build.cmd player
 ```
 
-`out\dolphin` then has the program with what it needs. The first line it writes says which commit it was built from. Each build that comes with Hangouts has a tag here, such as `dolphin-0.6.0`.
+`out\dolphin` then has the program with what it needs. The first line it writes says which commit it was built from. Its icon, `shell/hangouts.ico`, is Hangouts' logo. Each build that comes with Hangouts has a tag here, such as `dolphin-0.6.0`.
 
 With Python 3 and `psutil`: `test\build.cmd` once, then `python test\quiet.py dolphin`.
 

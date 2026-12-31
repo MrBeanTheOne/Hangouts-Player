@@ -32,6 +32,111 @@ index 76506d2..167bd94 100644
  GCT_STRING_END(AuthURLOverride)
  
  
+diff --git a/payload/import/revolution.h b/payload/import/revolution.h
+index 1a11d63..2e910b5 100644
+--- a/payload/import/revolution.h
++++ b/payload/import/revolution.h
+@@ -54,6 +54,11 @@ typedef struct {
+     s32 fd
+ ) AT(ADDRESS_IOS_Close);
+ 
++// (Hangouts)
++[[gnu::longcall]] s32 IOS_Read( //
++    s32 fd, void* data, u32 size
++) AT(ADDRESS_IOS_Read);
++
+ [[gnu::longcall]] s32 IOS_Ioctlv( //
+     s32 fd, u32 cmd, u32 in_count, u32 out_count, IOVector* vec
+ ) AT(ADDRESS_IOS_Ioctlv);
+diff --git a/payload/mkwSecurity.cpp b/payload/mkwSecurity.cpp
+index 3f19a51..3578a32 100644
+--- a/payload/mkwSecurity.cpp
++++ b/payload/mkwSecurity.cpp
+@@ -265,13 +265,31 @@ static bool IsPlayerDataPacketDataValid(
+     return true;
+ }
+ 
++// (Hangouts) What the player lets into a name (`Letters` in dolphin.cpp). Names come from other people's PCs, and the
++// game's texts have control characters.
++static bool IsNameValid(const RFL::RFLiStoreData& miiData)
++{
++    for (const u16 c : miiData.data.name) {
++        if (c == 0) {
++            break;
++        }
++        const bool letter = (c >= 0x20 && c <= 0x7E) || c == 0xA1 || (c >= 0xBF && c <= 0xFF);
++        if (!letter) {
++            return false;
++        }
++    }
++
++    return true;
++}
++
+ static bool IsUserPacketDataValid(
+     const void* packet, u8 /* packetSize */, u8 /* playerAid */
+ )
+ {
+     const NetUserHandler::Packet* userPacket = static_cast<const NetUserHandler::Packet*>(packet);
+ 
+-    return userPacket->isValid();
++    return userPacket->isValid() && IsNameValid(userPacket->miiData[0]) &&
++           (userPacket->miiCount() < 2 || IsNameValid(userPacket->miiData[1]));
+ }
+ 
+ static bool IsItemPacketDataValid(const void* packet, u8 packetSize, u8 /* playerAid */)
+diff --git a/payload/wwfcMii.cpp b/payload/wwfcMii.cpp
+index 38ceef8..3ac6269 100644
+--- a/payload/wwfcMii.cpp
++++ b/payload/wwfcMii.cpp
+@@ -4,6 +4,7 @@
+ #    include "import/mkw/net/NetUserHandler.hpp"
+ #  endif
+ #  include "import/mkw/Nwc24.hpp"
++#  include "import/revolution.h"
+ #  include "import/rfl.h"
+ #  include "wwfcGPReport.hpp"
+ #  include "wwfcLibC.hpp"
+@@ -15,15 +16,38 @@ namespace wwfc::Mii
+ static void ClearMiiInfo(RFL::RFLiStoreData* miiData);
+ 
+ #  if RMC
++// (Hangouts) Everybody starts with a guest Mii, and all of those are called "Player". The player puts the person's name
++// into a file of the console's, ten letters with 0 after the last. False: there's none.
++static bool NameMii(RFL::RFLiStoreData* miiData)
++{
++    alignas(32) static u16 name[16];
++    constexpr s32 size = sizeof(miiData->data.name);
++
++    const s32 fd = RVL::IOS_Open("/hangouts/name", 1);
++    if (fd < 0) {
++        return false;
++    }
++    const s32 got = RVL::IOS_Read(fd, name, size);
++    RVL::IOS_Close(fd);
++    if (got != size || name[0] == 0) {
++        return false;
++    }
++    std::memcpy(miiData->data.name, name, size);
++    return true;
++}
++
+ static void ClearUserMiiInfo(mkw::NetUserHandler::Packet* packet)
+ {
++    const bool named = NameMii(&packet->miiData[0]);
++
+     // Clear hidden Mii info
+     // Mii Group count _should_ be 2, but could be higher if the code has been
+     // messed with
+     for (u32 i = 0; i < packet->miiGroupCount; i++) {
+         // Check if this is a guest "no name" Mii
+         u16 discard;
+-        if (!RFL::RFLSearchOfficialData(&packet->miiData[i].data.createID, &discard)) {
++        if ((i == 0 && named) ||
++            !RFL::RFLSearchOfficialData(&packet->miiData[i].data.createID, &discard)) {
+             // It's not a guest Mii
+             ClearMiiInfo(&packet->miiData[i]);
+         }
 diff --git a/stage1/wwfcStage1.cpp b/stage1/wwfcStage1.cpp
 index 59f05fd..7189207 100644
 --- a/stage1/wwfcStage1.cpp

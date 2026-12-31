@@ -1,0 +1,33 @@
+# The way through this game's menus into its room, for dolphin.cpp ("the way into a room"). Which page is up says what to press.
+# First where the game keeps its pages. Then each page: its number, where that is for Hangouts (PLAYER.md, "The way to the
+# others"), and the buttons, one after the other. `any`: right, up to four times. No button: it goes on by itself.
+pages 809bd508
+# the title; the licences, and for a new one a face, "is that OK?", ready, a note
+57 menus south
+65 menus south
+60 menus any south
+52 menus south
+66 menus south
+51 menus south
+# the main menu: down to "Nintendo WFC"
+5a menus left_down south
+# what is sent where, and up to "Permit"
+85 menus south
+86 menus left_up south
+# connecting; the server's greeting; Worldwide; VS
+50 menus
+4d menus south
+8b menus south
+8c menus south
+# driver, kart, drift; who's there, vote or random, cup, course
+6b yours
+6c yours
+6d yours
+91 yours
+4e yours
+6e yours
+6f yours
+# the globe; all votes are in
+8f waiting
+92 waiting
+40 race

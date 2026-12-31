@@ -195,6 +195,7 @@ void HearRoom(const picojson::object& command)
   if (!port || !Bytes(Text(command, "secret"), room.secret) || !Bytes(Text(command, "address"), room.address))
     return;
   room.port = *port;
+  room.name = Text(command, "name");
   std::lock_guard guard(s_commands_lock);
   s_room = room;
 }
@@ -310,6 +311,8 @@ bool Obey(const picojson::object& command, bool started)
     Engine::SetOption(Text(command, "id"), Text(command, "to"));
   else if (name == "options_reset")
     Engine::ResetOptions();
+  else if (name == "join")
+    Engine::Join();
   else if (name == "pause" || name == "resume" || name == "save" || name == "load")
   {
     if (!started)

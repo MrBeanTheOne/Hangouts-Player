@@ -10,8 +10,13 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <random>
+#include <sstream>
 #include <thread>
 #include <variant>
 
@@ -32,6 +37,7 @@
 #include "Core/Core.h"
 #include "Core/CoreTiming.h"
 #include "Core/HW/GCPad.h"
+#include "Core/HW/Memmap.h"
 #include "Core/HW/Wiimote.h"
 #include "Core/Host.h"
 #include "Core/IOS/Network/Room.h"
@@ -55,25 +61,24 @@
 
 #include <OptionParser.h>
 #include <SDL3/SDL_gamepad.h>
+#include <SDL3/SDL_timer.h>
 
 #include <DbgHelp.h>
 
 #include "commit.h"
 #include "lend.h"
 #include "shell.h"
+#include "version.h"
 
 // (dinput.h has them, and wants to be told which version it is)
 #define DIRECTINPUT_VERSION 0x0800
 #include <dinput.h>
 
 using Shell::Json;
+using Clock = std::chrono::steady_clock;
 
 namespace
 {
-// Dolphin's own release, and ours on top of it. A saved state belongs to a Dolphin release.
-constexpr const char* DOLPHIN = "2612";
-constexpr const char* OURS = "1";
-
 constexpr int SLOTS = 3;
 
 WindowSystemInfo s_wsi;
@@ -82,6 +87,8 @@ std::atomic<bool> s_ended = false;
 std::atomic<bool> s_devices_changed = true;
 bool s_booted = false;
 bool s_ran = false;
+
+Core::System& System();
 
 // ---- the controller and the keyboard ----
 
@@ -289,12 +296,14 @@ void FindPad()
 }
 
 // For our own tests, with PLAYER_TEST_PAD set: a gamepad that SDL makes up, and says what its motor is told. The
-// person's own is left alone then.
+// person's own is left alone then. Set to 2, its left button is pressed for a moment every two seconds.
 void MakeTestPad()
 {
-  s_test_pad = GetEnvironmentVariableW(L"PLAYER_TEST_PAD", nullptr, 0) != 0;
+  wchar_t how[8] = {};
+  s_test_pad = GetEnvironmentVariableW(L"PLAYER_TEST_PAD", how, 8) != 0;
   if (!s_test_pad)
     return;
+  static SDL_JoystickID id;
   SDL_VirtualJoystickDesc pad;
   SDL_INIT_INTERFACE(&pad);
   pad.type = SDL_JOYSTICK_TYPE_GAMEPAD;
@@ -305,7 +314,14 @@ void MakeTestPad()
     Shell::SayText("note", low || high ? "motor on" : "motor off");
     return true;
   };
-  SDL_AttachVirtualJoystick(&pad);
+  if (how[0] == '2')
+  {
+    pad.Update = [](void*) {
+      if (SDL_Joystick* const on = SDL_GetJoystickFromID(id))
+        SDL_SetJoystickVirtualButton(on, SDL_GAMEPAD_BUTTON_WEST, SDL_GetTicks() % 2000 < 200);
+    };
+  }
+  id = SDL_AttachVirtualJoystick(&pad);
 }
 
 void ReadPad()
@@ -681,6 +697,200 @@ bool AloneInItsJob()
          AssignProcessToJobObject(job, GetCurrentProcess());
 }
 
+// The game's own menus lie between its title and the others. A file beside the patch (rooms/<release>/way) knows them: which
+// page is up says what to press.
+struct Page
+{
+  std::string at;                    // PLAYER.md, "The way to the others"
+  std::vector<std::string> buttons;  // one after the other; none: it goes on by itself
+};
+
+struct Way
+{
+  u32 where = 0;  // the game's pointer to its pages
+  std::map<u32, Page> pages;
+
+  std::string at;  // as said last
+  u32 section = 0;  // the part of the game where the person's own choices began
+  std::pair<u32, u32> up;  // the page that stands: its part of the game, and its number. 0: none does right now
+  Clock::time_point since, pressed, next;
+  std::vector<std::string> buttons;  // still to press for this page
+};
+
+std::optional<Way> s_way;
+std::atomic<bool> s_going = false;  // it's us who press. The game hears nobody else then
+std::atomic<bool> s_taken = false;  // the person has pressed something meanwhile
+std::mutex s_press_lock;
+std::string s_press;  // Dolphin's "group/name" of our button that's down
+Clock::time_point s_press_until, s_taken_from;
+
+constexpr auto STANDS_FOR = std::chrono::milliseconds(700);  // a page still moves in
+constexpr auto PRESS_FOR = std::chrono::milliseconds(90), BETWEEN = std::chrono::milliseconds(440);
+constexpr auto PRESS_AGAIN = std::chrono::seconds(3), GIVE_UP = std::chrono::seconds(10);
+constexpr auto SLOW = std::chrono::seconds(60);  // loading, and pages that go on by themselves
+
+void LoadWay(const std::string& file)
+{
+  std::ifstream lines(StringToPath(file));
+  Way way;
+  for (std::string line; std::getline(lines, line);)
+  {
+    std::istringstream words(line);
+    std::string first, second;
+    if (!(words >> first >> second) || first[0] == '#')
+      continue;
+    if (first == "pages")
+    {
+      way.where = static_cast<u32>(std::stoul(second, nullptr, 16));
+      continue;
+    }
+    Page& page = way.pages[static_cast<u32>(std::stoul(first, nullptr, 16))];
+    page.at = second;
+    for (std::string button; words >> button;)
+    {
+      // (everybody starts with the same faces to choose from)
+      const int times = button == "any" ? std::random_device{}() % 5 : 1;
+      page.buttons.insert(page.buttons.end(), times, button == "any" ? "left_right" : button);
+    }
+  }
+  if (way.where)
+    s_way = std::move(way);
+}
+
+// What the game hears, on its own thread.
+std::optional<ControlState> Steer(std::string_view group, std::string_view control, ControlState value)
+{
+  if (!s_going)
+    return std::nullopt;
+  std::lock_guard guard(s_press_lock);
+  const auto now = Clock::now();
+  if (std::abs(value) > 0.5 && now > s_taken_from)
+    s_taken = true;
+  const auto down = [&](std::string_view name) { return now < s_press_until && s_press == fmt::format("{}/{}", group, name); };
+  if (group.ends_with("Stick"))
+    return control == "X" ? double(down("Right")) - double(down("Left")) : control == "Y" ? double(down("Up")) - double(down("Down")) : 0.0;
+  return down(control) ? 1.0 : 0.0;
+}
+
+// A word of the game's memory, or 0.
+u32 Look(u32 at)
+{
+  const bool there = (at >= 0x80000000 && at < 0x81800000) || (at >= 0x90000000 && at < 0x94000000);
+  return there && at % 4 == 0 ? System().GetMemory().Read_U32(at & 0x3FFFFFFF) : 0;
+}
+
+// ponytail: how the one game that has a `way` so far keeps its pages. Another brings its own way of keeping them, and a word for it in `way`.
+std::pair<u32, u32> PageUp(u32 where)
+{
+  const u32 section = Look(Look(where));
+  u32 up = 0;
+  for (u32 i = 0; section && i < 10; ++i)
+  {
+    const u32 page = Look(section + 0x354 + 4 * i);
+    if (page && Look(page + 8) == 4)  // neither moving in nor out; the last of them is on top
+      up = Look(page + 4);
+  }
+  return {section ? Look(section) : 0, up};
+}
+
+void SayAt(const std::string& at)
+{
+  if (std::exchange(s_way->at, at) != at)
+    Shell::Say({{"ev", Json("room")}, {"at", Json(at)}});
+}
+
+void Going(bool on)
+{
+  {
+    std::lock_guard guard(s_press_lock);
+    s_press.clear();
+    s_taken_from = Clock::now() + std::chrono::seconds(1);  // whatever they've just pressed may still be down
+  }
+  s_taken = false;
+  s_going = on;
+  s_way->since = Clock::now();
+  s_way->pressed = {};
+  s_way->buttons.clear();
+  SayAt(on ? "menus" : "by_hand");
+}
+
+void Walk()
+{
+  const auto now = Clock::now();
+  Way& way = *s_way;
+  if (now < way.next)
+    return;
+  way.next = now + std::chrono::milliseconds(50);
+  if (s_going && s_taken)
+    return Going(false);
+
+  const auto up = PageUp(way.where);
+  if (std::exchange(way.up, up) != up)
+    way.since = now, way.pressed = {}, way.buttons.clear();
+  const auto page = way.pages.find(up.second);
+  const bool known = page != way.pages.end(), menus = known && page->second.at == "menus";
+
+  if (known && !menus)  // the person's
+  {
+    s_going = false;
+    way.section = up.first;
+    return SayAt(page->second.at);
+  }
+  if (!s_going)
+  {
+    // The menus again after that: the game has gone home. In the same part of the game it's the person who went back.
+    if (menus && way.at != "by_hand" && way.at != "home")
+      SayAt(up.first == way.section ? "by_hand" : "home");
+    return;
+  }
+  if (now - way.since > (!up.second || (known && page->second.buttons.empty()) ? SLOW : GIVE_UP))
+    return Going(false);
+  if (way.buttons.empty() && known && now - way.since > STANDS_FOR && now - way.pressed > PRESS_AGAIN)
+  {
+    way.buttons = page->second.buttons;
+    way.pressed = now;
+  }
+  if (way.buttons.empty())
+    return;
+  const auto* const control = std::ranges::find(CONTROLS, way.buttons.front(), [](const Control& c) { return std::string(c.id); });
+  way.buttons.erase(way.buttons.begin());
+  way.next = now + BETWEEN;
+  std::lock_guard guard(s_press_lock);
+  s_press = control == std::end(CONTROLS) ? "" : control->path;
+  s_press_until = now + PRESS_FOR;
+}
+
+// What the others' games can show of a name, for the patch: ten letters, 0 after the last. Its own check of what comes in
+// from others lets the same ones through (rooms/patcher.patch, IsNameValid).
+std::array<u16, 10> Letters(const std::string& name)
+{
+  std::wstring wide = UTF8ToWString(name), whole(wide.size() + 1, 0);
+  // é as one letter, however it was written
+  whole.resize(std::max(0, FoldStringW(MAP_PRECOMPOSED, wide.data(), static_cast<int>(wide.size()), whole.data(), static_cast<int>(whole.size()))));
+  std::array<u16, 10> out{};
+  size_t n = 0;
+  for (const wchar_t c : whole)
+  {
+    if (n == out.size())
+      break;
+    if (IS_HIGH_SURROGATE(c) || (n == 0 && c == ' '))
+      continue;  // (its second half stands for both)
+    const bool shown = (c >= 0x20 && c <= 0x7E) || c == 0xA1 || (c >= 0xBF && c <= 0xFF);
+    out[n++] = shown ? c : '?';
+  }
+  return out;
+}
+
+// The patch reads it from the console's own files. False: it can't be written, and the game calls everybody "Player".
+bool WriteName(const std::string& name)
+{
+  const std::string file = File::GetUserPath(D_WIIROOT_IDX) + "/hangouts/name";
+  std::string bytes;
+  for (const u16 c : Letters(name))
+    bytes += {static_cast<char>(c >> 8), static_cast<char>(c)};
+  return File::CreateFullPath(file) && File::WriteStringToFile(file, bytes);
+}
+
 // Only a release that there's a patch for (`rooms`): it closes the game's own holes, and leads it to Hangouts' names,
 // the only ones there are in a room. False: there's none for this one.
 bool Enter(const Engine::Room& room, const BootParameters& boot)
@@ -697,6 +907,9 @@ bool Enter(const Engine::Room& room, const BootParameters& boot)
   std::ranges::copy(room.secret, on.secret.begin());
   std::ranges::copy(room.address, on.address.begin());
   on.port = static_cast<u16>(room.port);
+  if (!WriteName(room.name))
+    Shell::SayText("note", "the name can't be written");
+  LoadWay(File::GetExeDirectory() + "/rooms/" + release + "/way");
   return true;
 }
 
@@ -1019,6 +1232,11 @@ void Poll()
     SaySaves();
     SayPicture();
     PlayOn(s_output);
+    if (s_way)
+    {
+      Pad::GetConfig()->GetController(0)->SetInputOverrideFunction(Steer);
+      Going(true);
+    }
     // (another backend of Dolphin's draws with something else)
     if (g_backend_info.api_type == APIType::D3D && !s_picture_hook)
     {
@@ -1037,6 +1255,8 @@ void Poll()
   // the running game reads the controllers itself
   if (now != State::Running)
     g_controller_interface.UpdateInput();
+  else if (s_way)
+    Walk();
   ReadPad();
   ListenForKey();
   if (s_loading && s_loaded != Loading::None)
@@ -1150,6 +1370,12 @@ void ResetOptions()
   PictureChanged();
 }
 
+void Join()
+{
+  if (s_way && (s_way->at == "home" || s_way->at == "by_hand"))
+    Going(true);
+}
+
 void Resized()
 {
   if (g_presenter)
@@ -1235,7 +1461,7 @@ void Host_RequestRenderWindowSize(int width, int height)
 // keyboard. The keyboard it hears only while it has it (MapControls).
 bool Host_RendererHasFocus()
 {
-  return Shell::InFront();
+  return Shell::InFront() || s_test_pad;  // (our tests' window never is)
 }
 bool Host_RendererHasFullFocus()
 {

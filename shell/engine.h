@@ -35,6 +35,7 @@ struct Room
   int port = 0;
   std::array<unsigned char, 32> secret{};
   std::array<unsigned char, 4> address{};
+  std::string name;  // the person's, as Hangouts has it
 };
 
 // Who it is, for `hello`.
@@ -73,6 +74,8 @@ void SetOption(const std::string& id, const std::string& choice);
 void ResetOptions();
 // The window has another size.
 void Resized();
+// In a room: through the game's menus to the others, once more (PLAYER.md, "The way to the others").
+void Join();
 // Asks the game to end by itself, so it can save. False: there's nobody to ask.
 bool PowerOff();
 void Close();

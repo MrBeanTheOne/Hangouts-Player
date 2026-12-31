@@ -1,3 +1,4 @@
 * text=auto eol=lf
 *.cmd text eol=crlf
 dolphin/rooms/rooms/** binary
+dolphin/rooms/rooms/*/way text eol=lf diff

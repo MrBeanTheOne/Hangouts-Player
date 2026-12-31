@@ -44,6 +44,7 @@ One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin
 | `{"ev":"paused"}`, `{"ev":"resumed"}` | After `pause` and `resume` |
 | `{"ev":"saved","slot":1,"ok":true}`, `{"ev":"loaded","slot":1,"ok":true}` | After `save` and `load`. Not `ok`: the slot is empty or damaged, and the game goes on where it was |
 | `{"ev":"focus","on":true}` | The game has the keyboard, or has lost it |
+| `{"ev":"room","at":"menus"}` | In a room: how far the game is on its way to the others, each time that changes. Below |
 | `{"ev":"key","key":"escape"}` | One of Hangouts' keys was pressed while the game had the keyboard: `escape`, `f11`. Or `menu`: the controller's left small button (View, Create, minus), at any time |
 | `{"ev":"note","text":"..."}` | Something the emulator would have shown in a message box. For the log |
 | `{"ev":"error","code":"cant_open","text":"..."}` | It can't go on, and ends. Hangouts has its own words for each code; `text` is for the log |
@@ -76,7 +77,8 @@ At any time, also before `started`:
 | `{"cmd":"keys_reset"}` | The keys as they came |
 | `{"cmd":"set","id":"sharpness","to":"2x"}` | One of the settings in `options`, for all games from now on. Answered by `options` |
 | `{"cmd":"options_reset"}` | The picture's settings as they came. `rumble` stays as it is |
-| `{"cmd":"room","port":50312,"secret":"9f86d0...","address":"7f012c02"}` | Where Hangouts' end of the network is, below. Once, within 30 s of the start, and only with `--room` |
+| `{"cmd":"room","port":50312,"secret":"9f86d0...","address":"7f012c02","name":"Ann"}` | Where Hangouts' end of the network is, and what the others' games call this player, below. Once, within 30 s of the start, and only with `--room` |
+| `{"cmd":"join"}` | In a room: through the game's menus to the others, once more. At `home` and `by_hand`; anywhere else it does nothing |
 | `{"cmd":"stop"}` | End the game properly |
 
 These wait for `started`:
@@ -140,6 +142,19 @@ For consoles whose games play over the network. **The console reaches Hangouts a
 - **Names:** `patch.hangouts.test` is the room's number 253, every other name under `.hangouts.test` its number 254. No other names exist, and nobody is asked about one.
 - **Number 254 is the game server** of this room. **Number 253, port 80, is Hangouts itself:** it answers `GET /name` or `POST /name` with the file `name` from the folder `rooms\<game>` beside the player's program, where a game's patch lies. `<game>` is the `id` and the `revision` from the list, as in `ABCD01r0`. Such names are small letters and digits.
 - Hangouts drops whatever goes anywhere else, and a packet of another player's to a port this game hasn't used itself.
+
+**The way to the others** goes through the game's own menus. The player presses its buttons there and says where it is:
+
+| `at` | |
+|---|---|
+| `menus` | The player goes through the menus. Whoever presses a button takes over |
+| `yours` | The person's choice: driver, kart, course |
+| `waiting` | For the others: until they're all there, and until the race begins |
+| `race` | The race, up to its result |
+| `home` | The game has gone back to its own menu. It sends whoever stands still for half a minute there, and whoever loses the others. It waits for `join` |
+| `by_hand` | The player has let go: a page it doesn't know, ten seconds without a change, or a press of the person's. It waits for `join` |
+
+**`name`:** ten letters of it show at most, and what the game has no letter for becomes `?`.
 
 ## The keyboard
 - **The game hears the keyboard only while it has it** (`focus`), so a key pressed in Hangouts never plays. It hears the controller while Hangouts' window is in front.

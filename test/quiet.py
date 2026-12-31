@@ -1,6 +1,6 @@
 """Checks a player against PLAYER.md with nothing to see or hear: its parent is a window that's never shown, its
 game an endless loop of ours, its sound goes nowhere.   python test/quiet.py [dolphin|stand-in]"""
-import ctypes as C, gc, json, mmap, os, queue, shutil, socket, struct, subprocess, sys, tempfile, threading, time, winreg
+import _winapi, ctypes as C, gc, json, mmap, os, queue, shutil, socket, struct, subprocess, sys, tempfile, threading, time, winreg
 from ctypes import wintypes as W
 
 import psutil
@@ -71,9 +71,9 @@ class Parent:
 class Player:
     pids = []
 
-    def __init__(self, *args, data=DATA, sets=(), env=None):
+    def __init__(self, *args, data=DATA, sets=(), env=None, exe=EXE):
         self.t0 = time.time()
-        self.p = subprocess.Popen([EXE, args[0], "--data", data, *map(str, args[1:]), "--silent", *[x for s in sets for x in ("--set", s)]],
+        self.p = subprocess.Popen([exe, args[0], "--data", data, *map(str, args[1:]), "--silent", *[x for s in sets for x in ("--set", s)]],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", env={**os.environ, **(env or {})})
         self.pids.append(self.p.pid)
         self.q, self.seen = queue.Queue(), []
@@ -497,6 +497,96 @@ def room(parent):
     check("who doesn't want to wait any more can go", q.end() == 0)
 
 
+def paged_disc(steps):
+    """A GameCube disc whose program keeps menus in memory as `PageUp` reads them, one page after the other. A step is the
+    part of the game, the page, and what turns it: a button (as the console sees it), or 0: a second and a half."""
+    base, data, table = 0x81200000, 0x81200800, 0x81200D00
+    lis, ori, li = (lambda r, v: 0x3C000000 | r << 21 | v), (lambda r, v: 0x60000000 | r << 21 | r << 16 | v), (lambda r, v: 0x38000000 | r << 21 | v)
+    stw, lwz = (lambda r, d, a: 0x90000000 | r << 21 | a << 16 | d), (lambda r, d, a: 0x80000000 | r << 21 | a << 16 | d)
+    both = lambda r, a: [lis(r, a >> 16), ori(r, a & 0xFFFF)]
+    blr, mftb = 0x4E800020, lambda r: 0x7C0C42E6 | r << 21
+    to = lambda here, there, how: how | (4 * (there - here) & (0x3FFFFFC if how >> 26 == 18 else 0xFFFC))
+    ALWAYS, EQUAL, NOT, LESS = 0x48000000, 0x41820000, 0x40820000, 0x41800000
+    section, page = data + 0x10, data + 0x400
+    # The console's own loader asks for three functions: nothing to do, nothing to load, and where the program begins.
+    code = both(6, base + 4 * 16) + [stw(6, 0, 3), stw(6, 0, 4)] + both(6, base + 4 * 18) + [stw(6, 0, 5), blr]
+    code += [0x60000000] * (16 - len(code)) + [li(3, 0), blr] + both(3, base + 4 * 24) + [blr] + [0x60000000] * 3
+    code += both(10, 0xCC000000) + both(11, table) + both(12, data)
+    code += [li(5, 0x0F06), 0xB0AA2000]  # the video output runs: with it the console reads its controllers
+    step = len(code)
+    code += [lwz(5, 0, 11), stw(5, 0x10, 12), lwz(5, 4, 11), stw(5, 0x404, 12), lwz(8, 8, 11), 0x396B000C]
+    free = len(code)
+    code += [lwz(6, 0x6404, 10), 0x74C70F00, to(free + 2, free, NOT)]  # until no button is down
+    code += [mftb(9), 0x2C080000]
+    code.append(to(len(code), len(code) + 4, EQUAL))
+    held = len(code)
+    code += [lwz(6, 0x6404, 10), 0x7CC74039, to(held + 2, held, EQUAL)]
+    code.append(to(len(code), step, ALWAYS))
+    code[held - 1] = to(held - 1, len(code), EQUAL)
+    code += both(7, 40_500_000 * 3 // 2)  # its clock goes at 40.5 MHz
+    waits = len(code)
+    code += [mftb(6), 0x7CC93050, 0x7C063840, to(waits + 3, waits, LESS), to(waits + 4, step, ALWAYS)]
+    image = bytearray(0x1000)
+    put = lambda at, *words: struct.pack_into(f">{len(words)}I", image, at - base, *words)
+    put(base, *code)
+    put(data, data + 4, section), put(section + 0x354, page), put(page + 8, 4)
+    put(table, *(w for s in steps for w in s))
+    disc = bytearray(0x2460) + image
+    disc[0:6], disc[0x20:0x24] = b"GPGE01", b"Page"
+    struct.pack_into(">I", disc, 0x1C, 0xC2339F3D), struct.pack_into(">III", disc, 0x2450, base, len(image), 0)
+    return bytes(disc)
+
+
+def menus(_):
+    """The way through a game's menus into a room, and the name that the others see."""
+    said = lambda p: [e["at"] for e in p.seen if e["ev"] == "room"]
+    if WHICH == "stand-in":
+        for name, last in ("loop home", "home"), ("loop hand", "by_hand"):
+            game = os.path.join(HERE, name + ".standin")
+            open(game, "w").close()
+            p = Player("play", "--parent", Parent().hwnd, "--game", game, "--room", data=DATA + name)
+            p.until("hello"), p.tell("room", port=50312, secret="ab" * 32, address="7f012c02", name="Ann"), p.until("room", at=last)
+            p.tell("join"), p.until("room", at="menus"), p.until("room", at="race")
+            check(f"is at {last}, until it's told to join", said(p) == (["menus", "yours", "waiting", "race"] if last == "home" else ["menus"]) + [last, "menus", "yours", "waiting", "race"], said(p))
+            p.end()
+        return
+    # A player with a patch for the made-up disc: the same program, in a folder of its own.
+    own = os.path.join(HERE, "own")
+    release = os.path.join(own, "rooms", "GPGE01r0")
+    os.makedirs(release)
+    os.link(EXE, os.path.join(own, "player.exe")), _winapi.CreateJunction(os.path.join(ROOT, "out", WHICH, "Sys"), os.path.join(own, "Sys"))
+    open(os.path.join(release, "payload"), "w").close()
+    with open(os.path.join(release, "way"), "w") as way:
+        way.write("# page, where, buttons\npages 81200800\n57 menus south\n5a menus north south\n50 menus\n6b yours\n8f waiting\n40 race\n")
+    A, Y, B = 0x01000000, 0x08000000, 0x02000000
+    game = os.path.join(HERE, "pages.iso")
+    steps = [(1, 0x57, A), (1, 0x5A, Y), (1, 0x5A, A), (2, 0x50, 0), (2, 0x6B, 0), (2, 0x8F, 0), (3, 0x40, 0), (1, 0x5A, Y), (1, 0x5A, A), (2, 0x99, B)]
+    open(game, "wb").write(paged_disc(steps))
+
+    def go(n, name, pad):
+        p = Player("play", "--parent", parents[n].hwnd, "--game", game, "--room", data=DATA + f"menus{n}", env={"PLAYER_TEST_PAD": pad}, exe=os.path.join(own, "player.exe"))
+        p.until("hello"), p.tell("room", port=50312, secret="ab" * 32, address="7f012c02", name=name)
+        return p
+    parents = [Parent(), Parent()]
+    p, q = go(0, "Zoe\u0308 \U0001f642 Quite long", "1"), go(1, "", "2")
+    try:
+        p.until("room", 40, at="home")
+        check("goes through the menus to the person's choice, and hears of the race and the way home", said(p) == ["menus", "yours", "waiting", "race", "home"], said(p))
+        for _ in range(3):
+            p.until("alive")
+        check("and waits there", said(p)[-1] == "home")
+        p.tell("join"), p.until("room", at="menus"), p.until("room", 25, at="by_hand")
+        check("once more when it's told, and lets go of a page it doesn't know", True)
+        name = open(os.path.join(DATA + "menus0", "Wii", "hangouts", "name"), "rb").read().decode("utf-16-be")
+        check("the name: ten letters, and what the game can't show is a ?", name == "Zo\u00eb ? Quit", ascii(name))
+        q.until("room", 40, at="by_hand")
+        check("whoever presses a button takes over", said(q) == ["menus", "by_hand"], said(q))
+        check("without a name there's none", not any(open(os.path.join(DATA + "menus1", "Wii", "hangouts", "name"), "rb").read()))
+        p.end(), q.end()
+    finally:
+        os.rmdir(os.path.join(own, "Sys"))  # only the way there
+
+
 def stand_in(parent):
     for name, want in (("crash", 0xC0000005), ("over", 0), ("broken", 1)):
         p = play(parent, game=os.path.join(GAMES, name + ".standin"))
@@ -537,7 +627,7 @@ make_games()
 before = registry()
 home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os.path.expanduser("~"), "Documents", "Dolphin Emulator")]
 had = [os.path.exists(h) for h in home]
-together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (room, Parent()))
+together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (room, Parent()), (menus, None))
 if WHICH == "stand-in":
     together((stand_in, Parent()))
 together(*[(lane, n) for n in range(4)])
