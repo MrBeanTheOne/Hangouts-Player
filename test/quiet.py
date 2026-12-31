@@ -501,6 +501,21 @@ def beside(parent):
     check("a console's file that can't be opened holds it up for a while, not for ever", held != W.HANDLE(-1).value and 4 < came < 12 and p.end() == 0, f"{came:.1f} s")
 
 
+def stranger(_):
+    """Another program's thread in the player before its own first step, as overlays and antivirus programs do it."""
+    k = C.WinDLL("kernel32")
+    k.GetProcAddress.restype, k.GetProcAddress.argtypes = C.c_void_p, [W.HMODULE, C.c_char_p]
+    k.GetModuleHandleW.restype = W.HMODULE
+    k.CreateRemoteThread.restype, k.CreateRemoteThread.argtypes = W.HANDLE, [W.HANDLE, C.c_void_p, C.c_size_t, C.c_void_p, C.c_void_p, W.DWORD, C.c_void_p]
+    sleep = k.GetProcAddress(k.GetModuleHandleW("kernel32"), b"Sleep")  # at the same place in every program
+    p = subprocess.Popen([EXE, "list", "--data", DATA + "stranger", "--games", GAMES], stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=4)  # suspended
+    came = k.CreateRemoteThread(int(p._handle), None, 0, sleep, None, 0, None)
+    gone = k.WaitForSingleObject(W.HANDLE(came), 5000) == 0
+    psutil.Process(p.pid).resume()
+    said = p.communicate(timeout=60)[0]
+    check("another program's thread at the very start does no harm", gone and p.returncode == 0 and b'"done"' in said, f"exit {p.returncode & 0xFFFFFFFF:#x}")
+
+
 def room(parent):
     """A game with others: it waits for the way there, and only a game with a patch goes on."""
     way = dict(port=50312, secret="ab" * 32, address="7f012c02")
@@ -656,7 +671,7 @@ make_games()
 before = registry()
 home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os.path.expanduser("~"), "Documents", "Dolphin Emulator")]
 had = [os.path.exists(h) for h in home]
-together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (room, Parent()), (menus, None), (beside, Parent()))
+together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (room, Parent()), (menus, None), (beside, Parent()), (stranger, None))
 if WHICH == "stand-in":
     together((stand_in, Parent()))
 together(*[(lane, n) for n in range(4)])
