@@ -15,7 +15,7 @@ Arguments go to the program as they are, never through a shell. Paths may hold a
 | list the games in a folder | `list --data <folder> --games <folder>` |
 
 - `--parent`: Hangouts' window, as a number. The player makes a child window in it, hidden until the game shows.
-- `--data`: the player's own folder: its settings, its saves, whatever it keeps. It makes the folder if it's missing, and writes nowhere else: no registry, no folder of the same emulator the person may have.
+- `--data`: the player's own folder: its settings, its saves, whatever it keeps. It makes the folder if it's missing, and writes nowhere else: no registry, no folder of the same emulator the person may have. All three get the same one, also at the same time: `list` beside `pad`, and beside `play`. An emulator that can't share its folder gets one for each below it.
 - `--output <device>` (for `play`, may be left out): where the game sounds from the start, as in the command `output`.
 - `--room` (for `play`, may be left out): a game with others, below. The player waits for the command `room` before it starts the game.
 - `--silent` (tests): opens no sound device.

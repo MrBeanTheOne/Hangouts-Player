@@ -160,9 +160,11 @@ bool s_test_pad = false;
 std::string s_listening;  // for this button's key
 bool s_listen_ready = false;  // every key was up since
 
+std::string s_ours;  // where our own two files are, for `pad` and `play` alike
+
 std::string KeysFile()
 {
-  return File::GetUserPath(D_CONFIG_IDX) + "Keys.ini";
+  return s_ours + "Keys.ini";
 }
 
 // What's on the person's own keyboard: Dolphin names keys by where they are on an American one.
@@ -460,7 +462,7 @@ std::vector<Shell::Option> s_options;
 
 std::string PictureFile()
 {
-  return File::GetUserPath(D_CONFIG_IDX) + "Picture.ini";
+  return s_ours + "Picture.ini";
 }
 
 void SayPicture()
@@ -637,25 +639,45 @@ void WatchStalls()
 
 constexpr int NOTES_MAX = 50;
 
-bool OpenFolder(const Engine::Options& options)
+// Dolphin can't open a file of the console's and asks whether to try again: yes for five seconds, as another program may
+// have it for a moment. It would ask for ever, also when the file is gone.
+bool TryAgain(const std::string& text)
 {
-  std::error_code error;
-  std::filesystem::create_directories(StringToPath(options.data), error);
-  if (error)
-    return Shell::Fail("data_folder", error.message());
+  thread_local std::string last;
+  thread_local Clock::time_point began, asked;
+  const auto now = Clock::now();
+  if (std::exchange(last, text) != text || now - asked > std::chrono::seconds(1))
+    began = now;
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  asked = Clock::now();
+  return now - began < std::chrono::seconds(5);
+}
 
-  // before anything can want to show a message box
-  Common::RegisterMsgAlertHandler([](const char*, const char* text, bool, Common::MsgType) {
-    static std::atomic<int> said = 0;  // a game can cause these, over and over
-    if (said < NOTES_MAX && ++said <= NOTES_MAX)
-      Shell::SayText("note", text);
-    return true;  // a question ("ignore and go on?") is answered yes
-  });
-
+// `own`: what runs beside a game, or beside another one of these, has a folder of Dolphin's to itself below the data folder.
+// Dolphin writes there as it starts and ends, and takes back what a running game has changed; two in one don't go together.
+bool OpenFolder(const Engine::Options& options, const std::string& own = "")
+{
   std::string folder = options.data;
   std::ranges::replace(folder, '\\', '/');
   if (!folder.ends_with('/'))
     folder += '/';
+  s_ours = folder + "Config/";
+  std::error_code error;
+  std::filesystem::create_directories(StringToPath(s_ours), error);
+  if (error)
+    return Shell::Fail("data_folder", error.message());
+
+  // before anything can want to show a message box
+  Common::RegisterMsgAlertHandler([](const char*, const char* text, bool question, Common::MsgType) {
+    static std::atomic<int> said = 0;  // a game can cause these, over and over
+    if (said < NOTES_MAX && ++said <= NOTES_MAX)
+      Shell::SayText("note", text);
+    if (question && std::string_view(text).contains("could not be opened"))
+      return TryAgain(text);
+    return true;  // another question ("ignore and go on?") is answered yes
+  });
+
+  folder += own;
   // Always one of our own: without it Dolphin takes the person's, and writes the registry.
   UICommon::SetUserDirectory(folder);
   // Another release of Dolphin can't load them: then the slots are empty, and don't just fail.
@@ -1096,7 +1118,7 @@ int Players()
 
 bool List(const Options& options, const std::string& folder)
 {
-  if (!OpenFolder(options))
+  if (!OpenFolder(options, "List/"))
     return false;
   LimitMemory(LIST_MEMORY);
   const Core::TitleDatabase titles;
@@ -1167,7 +1189,7 @@ bool List(const Options& options, const std::string& folder)
 
 bool Open(const Options& options, HWND window)
 {
-  if (!OpenFolder(options))
+  if (!OpenFolder(options, options.play ? "" : "Pad/"))
     return false;
   s_wsi.type = WindowSystemType::Windows;
   s_wsi.render_window = window;

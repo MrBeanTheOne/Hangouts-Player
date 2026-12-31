@@ -25,6 +25,7 @@ struct Options
   std::string data;
   std::string output;  // as in Output
   bool silent = false;
+  bool play = false;  // a game follows; false: only the controller, on Hangouts' pages
   // For our own tests only: "System.Section.Key=Value", in the emulator's words.
   std::vector<std::string> sets;
 };

@@ -477,6 +477,30 @@ def lists(_):
     check("refuses half its arguments", n.until("error")["code"] == "arguments" and n.p.wait(5) == 1)
 
 
+def beside(parent):
+    """The search and the pages' player run beside each other, and the search beside a game. Dolphin's folder isn't made for two."""
+    if WHICH != "dolphin":
+        return
+    data, console = DATA + "beside", lambda who: os.path.join(DATA + "beside", who, "Wii", "shared2", "sys", "SYSCONF")
+    p, l = Player("pad", "--parent", parent.hwnd, data=data), Player("list", "--games", GAMES, data=data)
+    p.until("options"), p.tell("set", id="sharpness", to="2x"), p.until("options"), l.until("done", 60)
+    how = [p.end(), l.p.wait(5), os.path.exists(console("Pad")), os.path.exists(console("List")), os.path.exists(os.path.join(data, "Wii"))]
+    check("each has a console of its own, and none has touched the game's", how == [0, 0, True, True, False], how)
+    g = play(parent, data=data)
+    now = {o["id"]: o["set"] for o in g.until("options")["options"]}
+    g.until("started")
+    check("what's set on the pages counts in the game", now["sharpness"] == "2x" and g.end() == 0 and os.path.exists(console("")), now["sharpness"])
+    # somebody else has the file, and keeps it (sharing with nobody)
+    k = C.WinDLL("kernel32")
+    k.CreateFileW.restype = W.HANDLE
+    held = k.CreateFileW(console("Pad"), 0x80000000, 0, None, 3, 0, None)
+    p = Player("pad", "--parent", parent.hwnd, data=data)
+    p.until("options", 30)
+    came = time.time() - p.t0
+    k.CloseHandle(W.HANDLE(held))
+    check("a console's file that can't be opened holds it up for a while, not for ever", held != W.HANDLE(-1).value and 4 < came < 12 and p.end() == 0, f"{came:.1f} s")
+
+
 def room(parent):
     """A game with others: it waits for the way there, and only a game with a patch goes on."""
     way = dict(port=50312, secret="ab" * 32, address="7f012c02")
@@ -632,7 +656,7 @@ make_games()
 before = registry()
 home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os.path.expanduser("~"), "Documents", "Dolphin Emulator")]
 had = [os.path.exists(h) for h in home]
-together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (room, Parent()), (menus, None))
+together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (room, Parent()), (menus, None), (beside, Parent()))
 if WHICH == "stand-in":
     together((stand_in, Parent()))
 together(*[(lane, n) for n in range(4)])

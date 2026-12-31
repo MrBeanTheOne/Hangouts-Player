@@ -480,6 +480,7 @@ std::optional<Arguments> Read()
       return std::nullopt;
   }
   LocalFree(words);
+  a.options.play = a.mode == "play";
   const bool right = a.mode == "play" ? !a.parent.empty() && !a.game.empty() :
                      a.mode == "pad"  ? !a.parent.empty() :
                                         a.mode == "list" && !a.games.empty();
