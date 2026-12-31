@@ -167,7 +167,7 @@ bool List(const Options&, const std::string& folder)
     ++found;
     Shell::Say({{"ev", Json("game")},
                 {"file", Json(text(file.path().u8string()))},
-                {"id", Json("STAND-" + std::to_string(std::hash<std::string>()(name) % 100000))},
+                {"id", Json("S" + std::to_string(10000 + std::hash<std::string>()(name) % 90000))},  // six, as on a disc
                 {"name", Json(name)},
                 {"system", Json("Stand-in")},
                 {"region", Json("Europe")},

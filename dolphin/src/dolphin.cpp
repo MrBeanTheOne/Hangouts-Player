@@ -701,7 +701,7 @@ bool AloneInItsJob()
 // page is up says what to press.
 struct Page
 {
-  std::string at;                    // PLAYER.md, "The way to the others"
+  std::string at;                    // PLAYER.md, "The way to the others"; "-": says nothing about that
   std::vector<std::string> buttons;  // one after the other; none: it goes on by itself
 };
 
@@ -715,6 +715,7 @@ struct Way
   std::pair<u32, u32> up;  // the page that stands: its part of the game, and its number. 0: none does right now
   Clock::time_point since, pressed, next;
   std::vector<std::string> buttons;  // still to press for this page
+  std::map<u32, int> came;  // how often each page that it knows has come up on this way
 };
 
 std::optional<Way> s_way;
@@ -728,6 +729,8 @@ constexpr auto STANDS_FOR = std::chrono::milliseconds(700);  // a page still mov
 constexpr auto PRESS_FOR = std::chrono::milliseconds(90), BETWEEN = std::chrono::milliseconds(440);
 constexpr auto PRESS_AGAIN = std::chrono::seconds(3), GIVE_UP = std::chrono::seconds(10);
 constexpr auto SLOW = std::chrono::seconds(60);  // loading, and pages that go on by themselves
+constexpr auto WAITS = std::chrono::seconds(3);  // the globe is there for a moment between two choices, too
+constexpr int ROUNDS = 5;  // a login that fails leads back to the main menu, again and again
 
 void LoadWay(const std::string& file)
 {
@@ -811,6 +814,7 @@ void Going(bool on)
   s_way->since = Clock::now();
   s_way->pressed = {};
   s_way->buttons.clear();
+  s_way->came.clear();
   SayAt(on ? "menus" : "by_hand");
 }
 
@@ -826,24 +830,31 @@ void Walk()
 
   const auto up = PageUp(way.where);
   if (std::exchange(way.up, up) != up)
+  {
     way.since = now, way.pressed = {}, way.buttons.clear();
+    if (way.pages.contains(up.second))
+      ++way.came[up.second];
+  }
   const auto page = way.pages.find(up.second);
-  const bool known = page != way.pages.end(), menus = known && page->second.at == "menus";
+  const bool known = page != way.pages.end();
+  const std::string at = known ? page->second.at : "-";
 
-  if (known && !menus)  // the person's
+  if (at != "menus" && at != "-")  // the person's
   {
     s_going = false;
     way.section = up.first;
-    return SayAt(page->second.at);
+    if (at != "waiting" || now - way.since > WAITS)
+      SayAt(at);
+    return;
   }
   if (!s_going)
   {
     // The menus again after that: the game has gone home. In the same part of the game it's the person who went back.
-    if (menus && way.at != "by_hand" && way.at != "home")
+    if (at == "menus" && way.at != "by_hand" && way.at != "home")
       SayAt(up.first == way.section ? "by_hand" : "home");
     return;
   }
-  if (now - way.since > (!up.second || (known && page->second.buttons.empty()) ? SLOW : GIVE_UP))
+  if (now - way.since > (!up.second || (known && page->second.buttons.empty()) ? SLOW : GIVE_UP) || way.came[up.second] > ROUNDS)
     return Going(false);
   if (way.buttons.empty() && known && now - way.since > STANDS_FOR && now - way.pressed > PRESS_AGAIN)
   {
@@ -875,7 +886,8 @@ std::array<u16, 10> Letters(const std::string& name)
       break;
     if (IS_HIGH_SURROGATE(c) || (n == 0 && c == ' '))
       continue;  // (its second half stands for both)
-    const bool shown = (c >= 0x20 && c <= 0x7E) || c == 0xA1 || (c >= 0xBF && c <= 0xFF);
+    // (the game's letters are ASCII and Latin-1, without the Icelandic ones)
+    const bool shown = (c >= 0x20 && c <= 0x7E) || c == 0xA1 || (c >= 0xBF && c <= 0xFF && (c & 0xDF) != 0xD0 && (c & 0xDF) != 0xDE);
     out[n++] = shown ? c : '?';
   }
   return out;

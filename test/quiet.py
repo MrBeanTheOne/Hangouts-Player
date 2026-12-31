@@ -480,7 +480,7 @@ def lists(_):
 def room(parent):
     """A game with others: it waits for the way there, and only a game with a patch goes on."""
     way = dict(port=50312, secret="ab" * 32, address="7f012c02")
-    p = Player("play", "--parent", parent.hwnd, "--game", LOOP, "--room", data=DATA + "5")
+    p = Player("play", "--parent", parent.hwnd, "--game", LOOP, "--room", data=DATA + "10")
     p.until("hello")
     for wrong in (dict(way, port=0), dict(way, secret="ab"), dict(way, secret="zz" * 32), dict(way, address="7f012c"), {}):
         p.tell("room", **wrong)
@@ -492,7 +492,7 @@ def room(parent):
         check("and then starts", p.end() == 0)
     else:
         check("and a game without a patch goes no further", p.until("error")["code"] == "cant_play_together" and p.p.wait(10) == 1)
-    q = Player("play", "--parent", parent.hwnd, "--game", LOOP, "--room", data=DATA + "5")
+    q = Player("play", "--parent", parent.hwnd, "--game", LOOP, "--room", data=DATA + "10")
     q.until("hello")
     check("who doesn't want to wait any more can go", q.end() == 0)
 
@@ -557,10 +557,12 @@ def menus(_):
     os.link(EXE, os.path.join(own, "player.exe")), _winapi.CreateJunction(os.path.join(ROOT, "out", WHICH, "Sys"), os.path.join(own, "Sys"))
     open(os.path.join(release, "payload"), "w").close()
     with open(os.path.join(release, "way"), "w") as way:
-        way.write("# page, where, buttons\npages 81200800\n57 menus south\n5a menus north south\n50 menus\n6b yours\n8f waiting\n40 race\n")
+        way.write("# page, where, buttons\npages 81200800\n57 menus south\n5a menus north south\n50 -\n6b yours\n8f waiting\n40 race\n")
     A, Y, B = 0x01000000, 0x08000000, 0x02000000
     game = os.path.join(HERE, "pages.iso")
-    steps = [(1, 0x57, A), (1, 0x5A, Y), (1, 0x5A, A), (2, 0x50, 0), (2, 0x6B, 0), (2, 0x8F, 0), (3, 0x40, 0), (1, 0x5A, Y), (1, 0x5A, A), (2, 0x99, B)]
+    # (the page where one waits shows for a moment between two choices, too; and "please wait" anywhere)
+    steps = [(1, 0x57, A), (1, 0x5A, Y), (1, 0x5A, A), (2, 0x50, 0), (2, 0x6B, 0), (2, 0x8F, 0), (2, 0x6B, 0), *[(2, 0x8F, 0)] * 3,
+             (3, 0x50, 0), (3, 0x40, 0), (1, 0x5A, Y), (1, 0x5A, A), (2, 0x99, B)]
     open(game, "wb").write(paged_disc(steps))
 
     def go(n, name, pad):
@@ -568,7 +570,7 @@ def menus(_):
         p.until("hello"), p.tell("room", port=50312, secret="ab" * 32, address="7f012c02", name=name)
         return p
     parents = [Parent(), Parent()]
-    p, q = go(0, "Zoe\u0308 \U0001f642 Quite long", "1"), go(1, "", "2")
+    p, q = go(0, "Zoe\u0308 \U0001f642\u00de Quite long", "1"), go(1, "", "2")
     try:
         p.until("room", 40, at="home")
         check("goes through the menus to the person's choice, and hears of the race and the way home", said(p) == ["menus", "yours", "waiting", "race", "home"], said(p))
@@ -578,7 +580,7 @@ def menus(_):
         p.tell("join"), p.until("room", at="menus"), p.until("room", 25, at="by_hand")
         check("once more when it's told, and lets go of a page it doesn't know", True)
         name = open(os.path.join(DATA + "menus0", "Wii", "hangouts", "name"), "rb").read().decode("utf-16-be")
-        check("the name: ten letters, and what the game can't show is a ?", name == "Zo\u00eb ? Quit", ascii(name))
+        check("the name: ten letters, and what the game can't show is a ?", name == "Zo\u00eb ?? Qui", ascii(name))
         q.until("room", 40, at="by_hand")
         check("whoever presses a button takes over", said(q) == ["menus", "by_hand"], said(q))
         check("without a name there's none", not any(open(os.path.join(DATA + "menus1", "Wii", "hangouts", "name"), "rb").read()))

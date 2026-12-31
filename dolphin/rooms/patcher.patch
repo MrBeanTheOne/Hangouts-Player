@@ -49,10 +49,10 @@ index 1a11d63..2e910b5 100644
      s32 fd, u32 cmd, u32 in_count, u32 out_count, IOVector* vec
  ) AT(ADDRESS_IOS_Ioctlv);
 diff --git a/payload/mkwSecurity.cpp b/payload/mkwSecurity.cpp
-index 3f19a51..3578a32 100644
+index 3f19a51..b7d504d 100644
 --- a/payload/mkwSecurity.cpp
 +++ b/payload/mkwSecurity.cpp
-@@ -265,13 +265,31 @@ static bool IsPlayerDataPacketDataValid(
+@@ -265,13 +265,32 @@ static bool IsPlayerDataPacketDataValid(
      return true;
  }
  
@@ -64,7 +64,8 @@ index 3f19a51..3578a32 100644
 +        if (c == 0) {
 +            break;
 +        }
-+        const bool letter = (c >= 0x20 && c <= 0x7E) || c == 0xA1 || (c >= 0xBF && c <= 0xFF);
++        const bool letter = (c >= 0x20 && c <= 0x7E) || c == 0xA1 ||
++                            (c >= 0xBF && c <= 0xFF && (c & 0xDF) != 0xD0 && (c & 0xDF) != 0xDE);
 +        if (!letter) {
 +            return false;
 +        }
@@ -85,6 +86,20 @@ index 3f19a51..3578a32 100644
  }
  
  static bool IsItemPacketDataValid(const void* packet, u8 packetSize, u8 /* playerAid */)
+diff --git a/payload/wwfcGPReport.cpp b/payload/wwfcGPReport.cpp
+index 328b634..2bc19c3 100644
+--- a/payload/wwfcGPReport.cpp
++++ b/payload/wwfcGPReport.cpp
+@@ -13,7 +13,8 @@ namespace wwfc::GPReport
+ void Report(const char* key, const char* string)
+ {
+     auto connection = DWC::stpMatchCnt->connection;
+-    if (connection == nullptr) {
++    // (Hangouts) empty while it isn't signed in, as right after the game was sent home
++    if (connection == nullptr || *connection == nullptr) {
+         return;
+     }
+ 
 diff --git a/payload/wwfcMii.cpp b/payload/wwfcMii.cpp
 index 38ceef8..3ac6269 100644
 --- a/payload/wwfcMii.cpp
