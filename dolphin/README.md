@@ -5,7 +5,7 @@ GameCube and Wii games, with the engine of [Dolphin](https://dolphin-emu.org) 26
 | | |
 |---|---|
 | `upstream` | Dolphin, as a submodule pinned to its commit |
-| `patches` | The changes to it: `0001` adds `src` to its build, `0002` a switch for the network, `0003` a device for the sound, `0004` hands out the finished picture, `0005` a room: the console's network leads to Hangouts |
+| `patches` | The changes to it: `0001` adds `src` to its build, `0002` a switch for the network, `0003` a device for the sound, `0004` hands out the finished picture, `0005` a room: the console's network leads to Hangouts, `0006` another program's thread at the very start does no harm |
 | `rooms` | The patches that take a game to its room: WiiLink's [wfc-patcher-wii](https://github.com/WiiLink24/wfc-patcher-wii) with `patcher.patch`, built by `Dockerfile`. What it builds is here too, so a build of the player needs neither Docker nor the console's compiler |
 | `ships.txt` | What goes out beside the program: Dolphin's own data, and every licence |
 | `src` | Dolphin behind `shell/engine.h`: settings, controllers, saved states, the list of games |

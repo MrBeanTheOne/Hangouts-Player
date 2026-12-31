@@ -1,0 +1,16 @@
+--- a/Source/Core/Common/Random.cpp
++++ b/Source/Core/Common/Random.cpp
+@@ -40,10 +40,11 @@ private:
+   mbedtls_hmac_drbg_context m_context;
+ };
+ 
+-static thread_local EntropySeededPRNG s_esprng;
+-
+ void Generate(void* buffer, std::size_t size)
+ {
++  // Made here at its first use, not as every thread starts: another program's thread (an overlay's) can come before there is
++  // memory to make it with, and the whole program fell over in its first second.
++  static thread_local EntropySeededPRNG s_esprng;
+   s_esprng.Generate(buffer, size);
+ }
+ }  // namespace Common::Random
