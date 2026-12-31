@@ -20,9 +20,11 @@ Nothing in here changes how the consoles are emulated, and it should stay that w
 **Only a release that has a patch in `rooms` can play there.** The patch closes the holes that game is known for, leads it to the names a room has, and comes in three pieces, each of which takes only the one next piece it knows by its hash: a code in `Sys/GameSettings`, then `w1`, then `payload`. Hangouts hands out the last two on this PC; none of it comes over a network. In a room the player can't start another program either.
 
 ## Moving to another Dolphin release
-Point `upstream` at the new tag, fetch, change `DOLPHIN` in `src/dolphin.cpp`, build, run the test. States saved with another release can't be loaded, so each release has its own folder for them. Games' own saves (memory cards, the Wii's memory) stay.
+Point `upstream` at the new tag, fetch, change `DOLPHIN` in `src/version.h` and put `OURS` back to 1, build, run the test. States saved with another release can't be loaded, so each release has its own folder for them. Games' own saves (memory cards, the Wii's memory) stay.
 
-Look for new sockets and web requests in it, and check that `patches` still closes them all. New libraries go into `ships.txt`.
+Look for new sockets and web requests in it, and check that `patches` still closes them all. New libraries go into `ships.txt`, and so does whatever is new in `Data\Sys` and read by the program: only what's named there goes out.
+
+**Every player that goes out has a number of its own:** `OURS` goes up by one each time. Hangouts keeps each number in a folder of its own.
 
 ## Licence
 What's here is under the GNU General Public License, version 2 or later, as most of Dolphin is. **The built program as a whole is under version 3:** it links mbedTLS (Apache 2.0), which fits only with that. WiiLink's patcher is offered under a licence of its own or the GPL, version 2 or later, but not both: here it's the GPL. `out\dolphin` has the texts in `LICENSES`, and `ABOUT.txt` says where the source is.

@@ -6,7 +6,7 @@
 #pragma once
 
 #define DOLPHIN 2612
-#define OURS 1
+#define OURS 2
 
 #define TEXT_OF_(x) #x
 #define TEXT_OF(x) TEXT_OF_(x)
