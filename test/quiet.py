@@ -1053,7 +1053,7 @@ for later in (False, True):
 if WHICH == "stand-in" and not ONLY:
     together((stand_in, Parent()))
 ONLY or together(*[(lane, n) for n in range(4)])
-left = [p for p in Player.pids if psutil.pid_exists(p) and "hangouts-player" in psutil.Process(p).name()]
+left = [p for p in Player.pids if psutil.pid_exists(p) and f"hangouts-player-{WHICH}" in psutil.Process(p).name()]  # (Windows gives a number again: another suite beside this one may have it)
 check("20 starts and stops", len(times) == (0 if ONLY else 20) and not left and not bad, bad, left, f"{min(times or [0]) * 1000:.0f} to {max(times or [0]) * 1000:.0f} ms, four at a time")
 check("the registry as before", registry() == before)
 check("nothing left where they were started", os.listdir(CWD) == [], os.listdir(CWD))
