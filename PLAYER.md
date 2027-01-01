@@ -33,9 +33,10 @@ One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin
 | `{"ev":"hello","protocol":1,"player":"dolphin","version":"2612.1","commit":"1a2b3c4","can":["saves","keys","options"],"players":1}` | First, always, before anything slow. `can` below. `players`: how many can play on this PC. `commit`: the source it was built from |
 | `{"ev":"controller","name":"Xbox Series X Controller"}` | Soon after the start, and when one comes or goes. `""`: none |
 | `{"ev":"pad","pressed":["south","left_up"]}` | The buttons that are down, at each change, after `watch`. Empty while Hangouts isn't in front |
+| `{"ev":"sticks","left":[0,0],"right":[25,-3]}` | In `pad`, after `watch`, while there's a controller: where its sticks stand, in % of the whole way, to the right and up. As they are, before any dead zone. At the start, and when one has moved, ten times a second at most. Also while Hangouts isn't in front |
 | `{"ev":"keys","keys":[{"id":"south","name":"A","key":"X"}]}` | Soon after the start, and after `listen` or `keys_reset`. `name`: what the console calls it. `key`: what's on the person's keyboard, `""` for none |
 | `{"ev":"saves","slots":[{"slot":1,"at":1767031234}]}` | Soon after the start, and after a save. Only the slots with something in them; `at` in Unix seconds |
-| `{"ev":"options","options":[{"id":"sharpness","choices":["1x","2x","fit"],"set":"fit"}]}` | The settings this player has on this PC, the picture's and `rumble`, soon after the start and after `set` or `options_reset`. Once more when a game runs: without the ones that game doesn't allow |
+| `{"ev":"options","options":[{"id":"sharpness","choices":["1x","2x","fit"],"set":"fit"}]}` | The settings this player has on this PC, the picture's and the controller's, soon after the start and after `set` or `options_reset`. Once more when a game runs: without the ones that game doesn't allow |
 | `{"ev":"shape","w":832,"h":456}` | The picture's own size, at each change. Give it a box of that shape; else it adds black bars itself |
 | `{"ev":"started"}` | The game runs and its picture shows |
 | `{"ev":"output","on":"{0.0.0.00000000}.{1a2b...}"}` | Where the game sounds: when it begins to run, after the command `output`, and when that changes by itself. `""`: on Windows' default. So `""` after another device was asked for means: that one isn't there, or can't be opened. `"none"`: nowhere, there's no output at all; it looks for one by itself |
@@ -54,7 +55,7 @@ One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin
 **`can`:**
 - `saves`: `save` and `load`, slots 1 to 3
 - `keys`: playing with the keyboard, and changing its keys
-- `options`: the picture's settings and `rumble`, below
+- `options`: the picture's settings and the controller's, below
 - `lends`: its picture can be shared on its own, below
 - `rooms`: playing with others over the network, below
 
@@ -71,13 +72,13 @@ At any time, also before `started`:
 | `{"cmd":"show","on":false}` | The picture away, or back. The game goes on. Said before `started`, the game starts hidden. While paused, `on` brings the last picture back, standing still |
 | `{"cmd":"focus"}`, `{"cmd":"blur"}` | The keyboard to the game, and back to the parent |
 | `{"cmd":"input","on":false}` | The game hears no controller and no key until `on` |
-| `{"cmd":"watch","on":true}` | Say `pad` |
+| `{"cmd":"watch","on":true}` | Say `pad` and `sticks` |
 | `{"cmd":"volume","value":30}` | 0 to 100 |
 | `{"cmd":"output","to":"{0.0.0.00000000}.{1a2b...}"}` | Where the game sounds: a device by Windows' own id, or `""` for Windows' default, also when that becomes another one. Answered by `output` once a game runs. If the device goes, the game goes on with the default, and stays there until it's told again |
 | `{"cmd":"listen","id":"south"}` | The next key pressed is this button's from now on. Answered by `keys`. Escape, F11, or `listen` without an `id`, leaves everything as it was. (The key reaches Hangouts too, if that has the keyboard) |
 | `{"cmd":"keys_reset"}` | The keys as they came |
 | `{"cmd":"set","id":"sharpness","to":"2x"}` | One of the settings in `options`, for all games from now on. Answered by `options` |
-| `{"cmd":"options_reset"}` | The picture's settings as they came. `rumble` stays as it is |
+| `{"cmd":"options_reset"}` | The picture's settings as they came. The controller's stay as they are |
 | `{"cmd":"room","port":50312,"secret":"9f86d0...","address":"7f012c02","name":"Ann"}` | Where Hangouts' end of the network is, and what the others' games call this player, below. Once, within 30 s of the start, and only with `--room` |
 | `{"cmd":"join"}` | In a room: through the game's menus to the others, once more. At `home` and `by_hand`; anywhere else it does nothing |
 | `{"cmd":"stop"}` | End the game properly |
@@ -104,7 +105,12 @@ A player says only what it has, and only the choices this PC can do. They count 
 | `distance` | Clear in the distance | `off`, `on` |
 | `shape` | The picture's shape | `auto` (as the game wants), `4:3`, `16:9`, `fill` (stretched over all of its box: give it all the room there is) |
 
-**`rumble`** (`off`, `on`) is told, set and kept the same way, but it's the controller's. Off, no game reaches any controller's motor, and one that's running stops at once.
+**The controller's** are told, set and kept the same way:
+
+| `id` | | `choices` |
+|---|---|---|
+| `rumble` | Off, no game reaches any controller's motor, and one that's running stops at once | `off`, `on` |
+| `left_dead_zone`, `right_dead_zone` | For a stick that doesn't come back to the middle: the game sees it in the middle as long as it's pushed less than this, in % of the whole way. All the way is still all the way. Keys aren't touched by it | `off`, `5`, `10`, `15`, `20`, `30`, `40` |
 
 An option or a choice Hangouts doesn't know isn't shown.
 

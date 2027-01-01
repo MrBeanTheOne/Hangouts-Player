@@ -397,16 +397,16 @@ def options(_):
         return p.end()
     first = p.until("options")["options"]
     check("says its settings, and rumble is on", {"id": "rumble", "choices": ["off", "on"], "set": "on"} in first and all(o["set"] in o["choices"] and len(o["choices"]) > 1 for o in first), first)
-    p.tell("set", id="rumble", to="off"), p.until("options"), p.tell("set", id="sharpness", to="2x")
+    p.tell("set", id="rumble", to="off"), p.until("options"), p.tell("set", id="left_dead_zone", to="15"), p.until("options"), p.tell("set", id="sharpness", to="2x")
     now = {o["id"]: o["set"] for o in p.until("options")["options"]}
     p.tell("set", id="sharpness", to="9x"), p.tell("set", id="smell", to="on"), p.tell("set")
     same = [{o["id"]: o["set"] for o in p.until("options")["options"]} for _ in range(3)]
-    check("sets one, and no nonsense", now["sharpness"] == "2x" and now["rumble"] == "off" and same == [now] * 3, now)
+    check("sets one, and no nonsense", now["sharpness"] == "2x" and now["rumble"] == "off" and now["left_dead_zone"] == "15" and same == [now] * 3, now)
     p.end()
     p = pad()
     kept = {o["id"]: o["set"] for o in p.until("options")["options"]}
     p.tell("options_reset")
-    back = [{**o, "set": kept["rumble"]} if o["id"] == "rumble" else o for o in first]
+    back = [{**o, "set": kept[o["id"]]} if o["id"] in ("rumble", "left_dead_zone", "right_dead_zone") else o for o in first]
     check("puts the picture's back" if WHICH == "stand-in" else "keeps them, and puts the picture's back", (WHICH == "stand-in" or kept == now) and p.until("options")["options"] == back)
     p.end()
 
@@ -440,6 +440,56 @@ def rumble(parent):
     check("and in the next game too", motor(p) == [], motor(p))
     p.tell("set", id="rumble", to="on"), p.until("note", text="motor on")
     check("until it's on again", True)
+    p.end()
+
+
+def dead_zones(parent):
+    """The made-up controller's right stick rests a quarter of the way to the right, and is pushed all the way for 0.4 s every two."""
+    if WHICH != "dolphin":
+        return
+
+    def game(name, over):  # the motor runs while the stick is further to the right than `over` (0x80 is the middle)
+        code = struct.pack(">11I", 0x3C60CC00, 0x3CA08000, 0x3CE00040,    # r3: the serial interface, r5: "send", r7: a command to the controller
+                           0x80C36408, 0x54C6463E, 0x20C60000 | over,     # r6: how far the right stick is to the right; over - r6,
+                           0x54C60FFE, 0x7CE43378, 0x90836400, 0x90A36438, 0x4BFFFFE4).ljust(64, b"\0")  # its sign is the motor; send, and again
+        file = os.path.join(HERE, name)
+        header = struct.pack(">57I", *([0x100] + [0] * 17), *([0x80003100] + [0] * 17), *([len(code)] + [0] * 17), 0, 0, 0x80003100)
+        open(file, "wb").write(header.ljust(0x100, b"\0") + code)
+        return file
+    motor = lambda p: [e["text"][6:] for e in p.seen if e["ev"] == "note" and e["text"].startswith("motor")]
+
+    def watch(p, secs):
+        p.seen.clear()
+        t = time.time()
+        while time.time() - t < secs:
+            p.until("alive")
+        return motor(p)
+    env = {"PLAYER_TEST_PAD": "3"}
+    p = Player("pad", "--parent", parent.hwnd, data=DATA + "10", env=env)
+    p.until("controller", name="Test pad"), p.tell("watch", on=True)
+    at = [p.until("sticks") for _ in range(4)]
+    check("says where the sticks stand", all(e["left"] == [0, 0] and e["right"] in ([25, 0], [100, 0]) for e in at) and at[0] != at[1], at)
+    p.tell("set", id="right_dead_zone", to="40"), p.end()
+    p = play(parent, game=game("rests.dol", 0x82), data=DATA + "10", env=env)
+    p.until("controller", name="Test pad"), p.until("started"), p.until("note", text="motor on"), p.until("note", text="motor off")
+    some = watch(p, 4)
+    check("a dead zone set before the game: the stick rests in the middle, and can still be pushed", {"on", "off"} == set(some), some)
+    p.tell("set", id="right_dead_zone", to="off"), p.until("options"), p.until("note", text="motor on"), p.until("alive")
+    some = watch(p, 4)
+    check("off, the running game sees at once that it isn't in the middle", "off" not in some, some)
+    p.tell("set", id="right_dead_zone", to="20"), p.until("options"), p.until("alive")
+    some = watch(p, 4)
+    check("less than it's off by isn't enough", "off" not in some, some)
+    p.tell("set", id="left_dead_zone", to="40"), p.until("options"), p.until("alive")
+    some = watch(p, 4)
+    check("and the other stick's does nothing for it", "off" not in some, some)
+    p.tell("set", id="left_dead_zone", to="off"), p.tell("set", id="right_dead_zone", to="30"), p.until("note", text="motor off")
+    check("and one that's large enough is, at once", True)
+    p.end()
+    p = play(parent, game=game("pushed.dol", 0x80 + 88), data=DATA + "10", env=env)
+    p.until("controller", name="Test pad"), p.until("started"), p.until("note", text="motor on"), p.until("note", text="motor off")
+    some = watch(p, 4)
+    check("all the way is still all the way", {"on", "off"} == set(some), some)
     p.end()
 
 
@@ -781,7 +831,7 @@ make_games()
 before = registry()
 home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os.path.expanduser("~"), "Documents", "Dolphin Emulator")]
 had = [os.path.exists(h) for h in home]
-together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (room, Parent()), (menus, None), (beside, Parent()), (stranger, None), (crashes, Parent()), (crashes_in_the_game, Parent()))
+together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (dead_zones, Parent()), (room, Parent()), (menus, None), (beside, Parent()), (stranger, None), (crashes, Parent()), (crashes_in_the_game, Parent()))
 if WHICH == "stand-in":
     together((stand_in, Parent()))
 together(*[(lane, n) for n in range(4)])

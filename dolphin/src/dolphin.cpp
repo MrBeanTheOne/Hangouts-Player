@@ -158,6 +158,7 @@ std::string s_pad_name;  // as Dolphin calls the device; "" for none
 std::string s_keys[CONTROL_COUNT];
 bool s_with_keyboard = false;
 bool s_rumble = true;
+int s_dead_zone[2] = {};  // of the left and the right stick, in %
 bool s_test_pad = false;
 std::string s_listening;  // for this button's key
 bool s_listen_ready = false;  // every key was up since
@@ -257,6 +258,9 @@ void MapControls()
       }
     }
   }
+  // (a key pushes a stick all the way, so that stays as it is)
+  map->Set("Main Stick/Dead Zone", s_dead_zone[0]);
+  map->Set("C-Stick/Dead Zone", s_dead_zone[1]);
   auto* const controller = Pad::GetConfig()->GetController(0);
   {
     // The motor stops, and from then on the game has none, in one go: in between it could start it again, and nobody
@@ -300,7 +304,8 @@ void FindPad()
 }
 
 // For our own tests, with PLAYER_TEST_PAD set: a gamepad that SDL makes up, and says what its motor is told. The
-// person's own is left alone then. Set to 2, its left button is pressed for a moment every two seconds.
+// person's own is left alone then. Set to 2, its left button is pressed for a moment every two seconds. Set to 3, its
+// right stick rests a quarter of the way to the right, and is pushed all the way for a moment every two seconds.
 void MakeTestPad()
 {
   wchar_t how[8] = {};
@@ -325,6 +330,13 @@ void MakeTestPad()
         SDL_SetJoystickVirtualButton(on, SDL_GAMEPAD_BUTTON_WEST, SDL_GetTicks() % 2000 < 200);
     };
   }
+  else if (how[0] == '3')
+  {
+    pad.Update = [](void*) {
+      if (SDL_Joystick* const on = SDL_GetJoystickFromID(id))
+        SDL_SetJoystickVirtualAxis(on, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GetTicks() % 2000 < 400 ? 32767 : 8192);
+    };
+  }
   id = SDL_AttachVirtualJoystick(&pad);
 }
 
@@ -335,6 +347,14 @@ void ReadPad()
   bool menu = false;
   if (s_pad)
   {
+    const auto way = [](const char* more, const char* less) {
+      const auto push = [](const char* name) {
+        const auto* const input = s_pad->FindInput(name);
+        return input ? std::clamp(input->GetState(), 0.0, 1.0) : 0.0;
+      };
+      return static_cast<int>(std::lround(100 * (push(more) - push(less))));
+    };
+    Shell::Sticks({way("Left X+", "Left X-"), way("Left Y+", "Left Y-"), way("Right X+", "Right X-"), way("Right Y+", "Right Y-")});
     for (const auto* const input : s_pad->Inputs())
     {
       if (!input->IsDetectable() || !(input->GetState() > 0.5))
@@ -405,7 +425,7 @@ struct Choice
   const char* name;
   int value;
 };
-// Settings of Dolphin's own, by PLAYER.md's names. The controller's one is kept with them.
+// Settings of Dolphin's own, by PLAYER.md's names. The controller's are kept with them.
 struct PictureOption
 {
   const char* id;
@@ -414,6 +434,7 @@ struct PictureOption
   void (*apply)(int);
   // Whether the running game's own settings, which Dolphin ships for games that need them, are over ours.
   bool (*ruled_out)();
+  bool controllers = false;
 };
 template <typename T>
 bool RuledOut(const Config::Info<T>& info)
@@ -421,6 +442,14 @@ bool RuledOut(const Config::Info<T>& info)
   const Config::LayerType by = Config::GetActiveLayerForConfig(info);
   return by == Config::LayerType::GlobalGame || by == Config::LayerType::LocalGame;
 }
+template <int STICK>
+void SetDeadZone(int percent)
+{
+  if (std::exchange(s_dead_zone[STICK], percent) != percent)
+    s_devices_changed = true;  // mapped anew by the next Poll
+}
+// (Dolphin takes up to 50)
+const std::vector<Choice> DEAD_ZONES = {{"off", 0}, {"5", 5}, {"10", 10}, {"15", 15}, {"20", 20}, {"30", 30}, {"40", 40}};
 const PictureOption PICTURE[] = {
     // (0: as many times the console's own size as the window needs)
     {"sharpness",
@@ -458,7 +487,10 @@ const PictureOption PICTURE[] = {
        s_rumble = v != 0;
        s_devices_changed = true;  // mapped anew by the next Poll
      },
-     [] { return false; }},
+     [] { return false; },
+     true},
+    {"left_dead_zone", DEAD_ZONES, "off", SetDeadZone<0>, [] { return false; }, true},
+    {"right_dead_zone", DEAD_ZONES, "off", SetDeadZone<1>, [] { return false; }, true},
 };
 std::vector<Shell::Option> s_options;
 
@@ -1409,8 +1441,9 @@ void ResetOptions()
 {
   for (Shell::Option& option : s_options)
   {
-    if (option.id != "rumble")  // no setting of the picture's
-      option.set = std::ranges::find(PICTURE, option.id, &PictureOption::id)->normal;
+    const auto& ours = *std::ranges::find(PICTURE, option.id, &PictureOption::id);
+    if (!ours.controllers)
+      option.set = ours.normal;
   }
   PictureChanged();
 }
