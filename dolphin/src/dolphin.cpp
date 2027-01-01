@@ -1480,8 +1480,7 @@ void Resized()
 
 bool PowerOff()
 {
-  Together::Leave();
-  return s_booted && UICommon::TriggerSTMPowerEvent();
+  return !Together::Leave() && s_booted && UICommon::TriggerSTMPowerEvent();
 }
 
 void Close()

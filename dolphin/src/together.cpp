@@ -159,11 +159,12 @@ public:
 
   bool Over() const { return m_over; }
 
-  void Leave()
+  bool Leave()
   {
     m_leaving = true;
     if (m_client)
       m_client->Stop();
+    return !Hosts();
   }
 
   // (the client first: at the host it talks to the server)
@@ -474,10 +475,9 @@ bool Over()
   return s_game && s_game->Over();
 }
 
-void Leave()
+bool Leave()
 {
-  if (s_game)
-    s_game->Leave();
+  return s_game && s_game->Leave();
 }
 
 void Close()

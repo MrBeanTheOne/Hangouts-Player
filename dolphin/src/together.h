@@ -24,7 +24,7 @@ void Poll();
 // Somebody has left, can't be reached any more, or it ran apart.
 bool Over();
 // This one goes, in order. Before anything else is done to the game: it may be waiting for the others' buttons, and what
-// happens to this console from here on isn't the others' any more.
-void Leave();
+// happens to this console from here on isn't the others' any more. Whether it's a guest's: that one has nothing to save.
+bool Leave();
 void Close();
 }  // namespace Together
