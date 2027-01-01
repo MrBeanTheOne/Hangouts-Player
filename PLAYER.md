@@ -169,7 +169,7 @@ For consoles whose games play over the network. **The console reaches Hangouts a
 ## A game with one picture for all
 For games that several people play in front of one screen. **Every PC runs the whole game, on everybody's buttons, in step:** so all see the same. Nobody's picture goes over the network, only buttons, and before the start the host's saves for this game.
 
-**Which games,** says a file in the folder `shared` beside the player's program, `shared\<id>r<revision>`. Its first line has two numbers: one that goes up when two versions can't play this game together (a new release of the emulator always is one, and so is any change to what a game computes with), and the most people. Such a game is never in `rooms`, too: that folder means a game's own online mode.
+**Which games,** says a file in the folder `shared` beside the player's program, `shared\<id>r<revision>`. Its first line has two numbers: one that goes up when two versions can't play this game together (a new release of the emulator always is one, and so is any change to what a game computes with), or when the old one has a hole that others in the room can use, and the most people. Such a game is never in `rooms`, too: that folder means a game's own online mode.
 
 `net` says four things: this PC's own `seat`, the seat of the `host`, all the `seats` in the game, and `ports` on 127.0.0.1:
 - **at the host:** for each of the others, in the order of `seats`, the port that their packets come from. The player says with `open` which port it listens on, on 127.0.0.1 only, and hears nobody but these.

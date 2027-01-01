@@ -806,6 +806,11 @@ bool Stopping()
   return s_stop;
 }
 
+void AskToStop()
+{
+  ::AskToStop();
+}
+
 void Pressed(std::vector<std::string> buttons)
 {
   static std::vector<std::string> before;

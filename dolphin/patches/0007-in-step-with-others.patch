@@ -59,10 +59,20 @@ index 3741be1..f2e715d 100644
  
  // used for traversal packets and wake-up packets
 diff --git a/Source/Core/Core/NetPlayClient.cpp b/Source/Core/Core/NetPlayClient.cpp
-index 229fb4e..f0a5a9e 100644
+index 229fb4e..08a857e 100644
 --- a/Source/Core/Core/NetPlayClient.cpp
 +++ b/Source/Core/Core/NetPlayClient.cpp
-@@ -158,7 +158,7 @@ NetPlayClient::NetPlayClient(const std::string& address, const u16 port, NetPlay
+@@ -131,7 +131,8 @@ NetPlayClient::NetPlayClient(const std::string& address, const u16 port, NetPlay
+   if (!traversal_config.use_traversal)
+   {
+     // Direct Connection
+-    m_client = enet_host_create(nullptr, 1, CHANNEL_COUNT, 0, 0);
++    const ENetAddress here = {0x0100007f, 0};  // this PC only, any free port
++    m_client = enet_host_create(&here, 1, CHANNEL_COUNT, 0, 0);
+ 
+     if (m_client == nullptr)
+     {
+@@ -158,7 +159,7 @@ NetPlayClient::NetPlayClient(const std::string& address, const u16 port, NetPlay
      enet_peer_timeout(m_server, 0, PEER_TIMEOUT.count(), PEER_TIMEOUT.count());
  
      ENetEvent netEvent;
@@ -71,7 +81,7 @@ index 229fb4e..f0a5a9e 100644
      if (net > 0 && netEvent.type == ENET_EVENT_TYPE_CONNECT)
      {
        if (Connect())
-@@ -268,6 +268,7 @@ bool NetPlayClient::Connect()
+@@ -268,6 +269,7 @@ bool NetPlayClient::Connect()
  
    ConnectionError error{};
    rpac >> error;
@@ -79,15 +89,37 @@ index 229fb4e..f0a5a9e 100644
  
    // got error message
    if (error != ConnectionError::NoError)
-@@ -332,11 +333,35 @@ static void ReceiveSyncIdentifier(NetPacket& spac, SyncIdentifier& sync_identifi
+@@ -298,6 +300,13 @@ bool NetPlayClient::Connect()
+   else
+   {
+     rpac >> m_pid;
++    // For Dolphin whoever has number 1 is the host, and plays on their own saves.
++    if (!rpac || (m_pid == 1) != m_dialog->IsHosting())
++    {
++      m_why_not = ConnectionError::VersionMismatch;
++      Disconnect();
++      return false;
++    }
+ 
+     Player player{};
+     player.name = m_player_name;
+@@ -332,11 +341,43 @@ static void ReceiveSyncIdentifier(NetPacket& spac, SyncIdentifier& sync_identifi
      spac >> x;
  }
  
 +// What a host of ours never says, see NetPlayServer.cpp. Codes neither: they'd be the host's own program in this console.
-+static bool IsStrange(MessageID mid)
++static bool IsStrange(MessageID mid, bool plays)
 +{
 +  switch (mid)
 +  {
++  // once, before the game
++  case MessageID::StartGame:
++  case MessageID::ChangeGame:
++  case MessageID::SyncSaveData:
++  case MessageID::ChunkedDataStart:
++  case MessageID::ChunkedDataPayload:
++  case MessageID::ChunkedDataEnd:
++    return plays;
 +  case MessageID::ChatMessage:
 +  case MessageID::PadHostData:
 +  case MessageID::WiimoteData:
@@ -110,12 +142,115 @@ index 229fb4e..f0a5a9e 100644
  {
    MessageID mid{};
    packet >> mid;
-+  if (!packet || IsStrange(mid))
++  if (!packet || IsStrange(mid, m_is_running.IsSet()))
 +    return;
  
    INFO_LOG_FMT(NETPLAY, "Got server message: {:x}", static_cast<u8>(mid));
  
-@@ -1729,6 +1754,18 @@ std::vector<const Player*> NetPlayClient::GetPlayers()
+@@ -486,6 +527,9 @@ void NetPlayClient::OnPlayerJoin(NetPacket& packet)
+ 
+   INFO_LOG_FMT(NETPLAY, "Player {} ({}) using {} joined", player.name, player.pid, player.revision);
+ 
++  if (player.pid == m_pid)
++    return;  // we know who we are
++
+   {
+     std::lock_guard lkp(m_crit.players);
+     m_players[player.pid] = player;
+@@ -500,6 +544,8 @@ void NetPlayClient::OnPlayerLeave(NetPacket& packet)
+ {
+   PlayerId pid{};
+   packet >> pid;
++  if (pid == m_pid)
++    return;  // nobody else says that, and m_local_player would point to nothing
+ 
+   {
+     std::lock_guard lkp(m_crit.players);
+@@ -829,6 +875,20 @@ void NetPlayClient::OnGameStatus(NetPacket& packet)
+   m_dialog->Update();
+ }
+ 
++// Files, devices and memory aren't the host's to choose, nor codes. Ours always sends exactly this: Dolphin's own defaults, which
++// the player doesn't change, and no game's settings do. (`save_data_region` becomes a part of a path.)
++static bool IsOurStart(const NetSettings& s)
++{
++  using enum ExpansionInterface::EXIDeviceType;
++  using ExpansionInterface::Slot;
++  constexpr std::array<std::string_view, 4> regions = {USA_DIR, JAP_DIR, JPN_DIR, EUR_DIR};
++  return std::ranges::contains(regions, std::string_view(s.save_data_region)) &&
++         s.exi_device[Slot::A] == MemoryCardFolder && s.exi_device[Slot::B] == None &&
++         s.exi_device[Slot::SP1] == None && s.exi_device[Slot::SP2] == None &&
++         !s.ram_override_enable && !s.enable_cheats && !s.sync_codes && !s.strict_settings_sync &&
++         !s.golf_mode && !s.load_ipl_dump && s.savedata_load && !s.savedata_sync_all_wii;
++}
++
+ void NetPlayClient::OnStartGame(NetPacket& packet)
+ {
+   {
+@@ -931,6 +991,11 @@ void NetPlayClient::OnStartGame(NetPacket& packet)
+     m_net_settings.is_hosting = m_local_player->IsHost();
+   }
+ 
++  if (!packet || !IsOurStart(m_net_settings))
++  {
++    m_dialog->OnGameStartAborted();
++    return;
++  }
+   m_dialog->OnMsgStartGame();
+ }
+ 
+@@ -1011,10 +1076,6 @@ void NetPlayClient::OnSyncSaveData(NetPacket& packet)
+     OnSyncSaveDataNotify(packet);
+     break;
+ 
+-  case SyncSaveDataID::RawData:
+-    OnSyncSaveDataRaw(packet);
+-    break;
+-
+   case SyncSaveDataID::GCIData:
+     OnSyncSaveDataGCI(packet);
+     break;
+@@ -1023,12 +1084,8 @@ void NetPlayClient::OnSyncSaveData(NetPacket& packet)
+     OnSyncSaveDataWii(packet);
+     break;
+ 
+-  case SyncSaveDataID::GBAData:
+-    OnSyncSaveDataGBA(packet);
+-    break;
+-
+-  default:
+-    PanicAlertFmtT("Unknown SYNC_SAVE_DATA message received with id: {0}", static_cast<u8>(sub_id));
++  default:  // whole memory cards and other people's Game Boys: ours never sends those
++    SyncSaveDataResponse(false);
+     break;
+   }
+ }
+@@ -1315,13 +1372,8 @@ void NetPlayClient::OnSyncSaveDataWii(NetPacket& packet)
+   }
+   if (has_redirected_save)
+   {
+-    INFO_LOG_FMT(NETPLAY, "Received redirected save.");
+-    if (!DecompressPacketIntoFolder(packet, redirect_path))
+-    {
+-      PanicAlertFmtT("Failed to write redirected save.");
+-      SyncSaveDataResponse(false);
+-      return;
+-    }
++    SyncSaveDataResponse(false);  // ours never has one
++    return;
+   }
+ 
+   SetWiiSyncData(std::move(temp_fs), std::move(titles), std::move(redirect_path));
+@@ -1600,7 +1652,7 @@ void NetPlayClient::Disconnect()
+   else
+     return;
+ 
+-  while (enet_host_service(m_client, &netEvent, 3000) > 0)
++  while (enet_host_service(m_client, &netEvent, 500) > 0)
+   {
+     switch (netEvent.type)
+     {
+@@ -1729,6 +1781,18 @@ std::vector<const Player*> NetPlayClient::GetPlayers()
    return players;
  }
  
@@ -128,13 +263,13 @@ index 229fb4e..f0a5a9e 100644
 +
 +u32 NetPlayClient::SilentMs() const
 +{
-+  return enet_time_get() - m_server->lastReceiveTime;
++  return m_server ? enet_time_get() - m_server->lastReceiveTime : std::numeric_limits<u32>::max();
 +}
 +
  const NetSettings& NetPlayClient::GetNetSettings() const
  {
    return m_net_settings;
-@@ -2101,17 +2138,28 @@ bool NetPlayClient::GetNetPads(const int pad_nb, const bool batching, GCPadStatu
+@@ -2101,17 +2165,28 @@ bool NetPlayClient::GetNetPads(const int pad_nb, const bool batching, GCPadStatu
  
    // Now, we either use the data pushed earlier, or wait for the
    // other clients to send it to us
@@ -202,6 +337,54 @@ index b0fa0dc..1b6dc82 100644
    Common::Event m_wii_pad_event;
    Common::Event m_first_pad_status_received_event;
    Common::Event m_wait_on_input_event;
+diff --git a/Source/Core/Core/NetPlayCommon.cpp b/Source/Core/Core/NetPlayCommon.cpp
+index a3d6924..f085e2f 100644
+--- a/Source/Core/Core/NetPlayCommon.cpp
++++ b/Source/Core/Core/NetPlayCommon.cpp
+@@ -4,6 +4,7 @@
+ #include "Core/NetPlayCommon.h"
+ 
+ #include <algorithm>
++#include <atomic>
+ 
+ #include <fmt/format.h>
+ #include <lzo/lzo1x.h>
+@@ -171,10 +172,26 @@ bool CompressBufferIntoPacket(std::span<const u8> in_buffer, NetPacket& packet)
+   return true;
+ }
+ 
++// A small packet can become very much, and the host says how much. This is for all the saves of the one game that a process of
++// ours ever plays.
++static bool Fits(u64 size)
++{
++  static std::atomic<u64> s_left = 64 * 1024 * 1024;
++  u64 left = s_left;
++  while (size <= left)
++  {
++    if (s_left.compare_exchange_weak(left, left - size))
++      return true;
++  }
++  return false;
++}
++
+ bool DecompressPacketIntoFile(NetPacket& packet, const std::string& file_path)
+ {
+   u64 file_size{};
+   packet >> file_size;
++  if (!packet || !Fits(file_size))
++    return false;
+ 
+   if (file_size == 0)
+     return true;
+@@ -280,6 +297,8 @@ std::optional<std::vector<u8>> DecompressPacketIntoBuffer(NetPacket& packet)
+ {
+   u64 size{};
+   packet >> size;
++  if (!packet || !Fits(size))
++    return {};
+ 
+   std::vector<u8> out_buffer;
+ 
 diff --git a/Source/Core/Core/NetPlayCommon.h b/Source/Core/Core/NetPlayCommon.h
 index c6e1449..49e7c53 100644
 --- a/Source/Core/Core/NetPlayCommon.h

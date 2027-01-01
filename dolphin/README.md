@@ -5,7 +5,7 @@ GameCube and Wii games, with the engine of [Dolphin](https://dolphin-emu.org) 26
 | | |
 |---|---|
 | `upstream` | Dolphin, as a submodule pinned to its commit |
-| `patches` | The changes to it: `0001` adds `src` to its build, `0002` a switch for the network, `0003` a device for the sound, `0004` hands out the finished picture, `0005` a room: the console's network leads to Hangouts, `0006` another program's thread at the very start does no harm, `0007` Dolphin's NetPlay hears nobody but Hangouts, in packets that fit the relay, reads only what our games need, and says whom the game waits for |
+| `patches` | The changes to it: `0001` adds `src` to its build, `0002` a switch for the network, `0003` a device for the sound, `0004` hands out the finished picture, `0005` a room: the console's network leads to Hangouts, `0006` another program's thread at the very start does no harm, `0007` Dolphin's NetPlay hears nobody but Hangouts, in packets that fit the relay, reads only what our games need, believes nothing of a host that touches files, devices or memory, and says whom the game waits for, `0008` the host's Wii saves come home also after a crash |
 | `rooms` | The patches that take a game to its room: WiiLink's [wfc-patcher-wii](https://github.com/WiiLink24/wfc-patcher-wii) with `patcher.patch`, built by `Dockerfile`. What it builds is here too, so a build of the player needs neither Docker nor the console's compiler |
 | `shared` | The games that are known to run in step with others, a file for each release: `PLAYER.md`, "A game with one picture for all" |
 | `ships.txt` | What goes out beside the program: Dolphin's own data, and every licence |

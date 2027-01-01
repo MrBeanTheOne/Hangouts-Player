@@ -40,6 +40,8 @@ bool MadeCode(const void* in_it);
 
 // Whether it's asked to end: a long `list` looks at this.
 bool Stopping();
+// Ends the game in order, as the command `stop` does.
+void AskToStop();
 // Whether the parent's window is the one in front.
 bool InFront();
 // Whether the game has the keyboard.

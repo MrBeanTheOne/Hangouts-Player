@@ -1,0 +1,96 @@
+diff --git a/Source/Core/Core/WiiRoot.cpp b/Source/Core/Core/WiiRoot.cpp
+index 0f3397f..a239c67 100644
+--- a/Source/Core/Core/WiiRoot.cpp
++++ b/Source/Core/Core/WiiRoot.cpp
+@@ -4,6 +4,7 @@
+ #include "Core/WiiRoot.h"
+ 
+ #include <optional>
++#include <sstream>
+ #include <string>
+ #include <vector>
+ 
+@@ -22,6 +23,7 @@
+ #include "Core/HW/WiiSave.h"
+ #include "Core/IOS/ES/ES.h"
+ #include "Core/IOS/FS/FileSystem.h"
++#include "Core/IOS/FS/HostBackend/FS.h"
+ #include "Core/IOS/IOS.h"
+ #include "Core/IOS/Uids.h"
+ #include "Core/Movie.h"
+@@ -229,6 +231,57 @@ void InitializeWiiRoot(bool use_temporary)
+   s_wii_root_initialized = true;
+ }
+ 
++static std::string SessionMark()
++{
++  return File::GetUserPath(D_USER_IDX) + "WiiSession.host";
++}
++
++void MarkSession(const std::vector<u64>& titles)
++{
++  std::string text;
++  for (const u64 title : titles)
++    text += fmt::format("{:016x}\n", title);
++  if (!text.empty())
++    File::WriteStringToFile(SessionMark(), text);
++}
++
++void UnmarkSession()
++{
++  if (File::Exists(SessionMark()))
++    File::Delete(SessionMark());
++}
++
++bool RescueSession()
++{
++  std::string text;
++  const std::string root = File::GetUserPath(D_USER_IDX) + "WiiSession" DIR_SEP;
++  if (!File::Exists(SessionMark()) || !File::ReadFileToString(SessionMark(), text))
++    return false;
++  bool rescued = false;
++  if (File::Exists(root))
++  {
++    FS::HostFileSystem session{root};
++    const auto configured = FS::MakeFileSystem(FS::Location::Configured);
++    const std::string before = File::GetUserPath(D_BACKUP_IDX) + "before-rescue" DIR_SEP;
++    File::DeleteDirRecursively(before);
++    std::istringstream in(text);
++    for (u64 title; in >> std::hex >> title;)
++    {
++      // (nothing to bring home if it never got as far as having them)
++      if (!session.GetMetadata(IOS::PID_KERNEL, IOS::PID_KERNEL, Common::GetTitleDataPath(title) + "/banner.bin"))
++        continue;
++      const std::string own = Common::GetTitleDataPath(title, Common::FromWhichRoot::Configured);
++      const std::string kept = before + fmt::format("{:016x}", title);
++      if (File::Exists(own) && (!File::CreateFullPath(kept + DIR_SEP) || !File::Copy(own, kept)))
++        return false;  // the mark stays: the next start tries again
++      CopySave(&session, configured.get(), title);
++      rescued = true;
++    }
++  }
++  UnmarkSession();
++  return rescued;
++}
++
+ void ShutdownWiiRoot()
+ {
+   if (WiiRootIsTemporary())
+diff --git a/Source/Core/Core/WiiRoot.h b/Source/Core/Core/WiiRoot.h
+index 2b029b2..b77aa6b 100644
+--- a/Source/Core/Core/WiiRoot.h
++++ b/Source/Core/Core/WiiRoot.h
+@@ -26,6 +26,13 @@ enum class RestoreReason
+ void InitializeWiiRoot(bool use_temporary);
+ void ShutdownWiiRoot();
+ 
++// A game with others keeps the host's saves in a folder of its own and copies them back at its end. So that they aren't lost if the
++// program doesn't get there: `MarkSession` once such a game runs, `UnmarkSession` after its proper end, and `RescueSession` before
++// the next game, whichever it is, copies them back if the mark is still there. What they replace lies in Backup/before-rescue then.
++void MarkSession(const std::vector<u64>& titles);
++void UnmarkSession();
++bool RescueSession();
++
+ bool WiiRootIsInitialized();
+ bool WiiRootIsTemporary();
+ 

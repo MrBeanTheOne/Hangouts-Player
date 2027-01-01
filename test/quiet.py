@@ -500,7 +500,9 @@ def dead_zones(parent):
 
 class Way:
     """What Hangouts carries between a guest and the host: two ports of this PC, one on each side."""
-    def __init__(self):
+    def __init__(self, lie=None):
+        """`lie`: (these bytes of the host's, those in their place), as a host with a changed player would send them."""
+        self.lie, self.lied = lie, 0
         self.guest, self.host = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
         [s.bind(("127.0.0.1", 0)) for s in (self.guest, self.host)]
         self.to_host, self.to_guest = None, None
@@ -516,6 +518,8 @@ class Way:
                 data, at = one.recvfrom(2048)
                 if name == "to_host":
                     self.to_guest = at
+                elif self.lie and self.lie[0] in data:
+                    data, self.lied = data.replace(*self.lie, 1), self.lied + 1
                 if getattr(self, name):
                     other.sendto(data, getattr(self, name))
             except ConnectionResetError:
@@ -595,6 +599,46 @@ def shared(_):
     host = start(1, 1, [5000], [1, 2])
     host.until("net", **{"is": "open"})
     check("who doesn't want to wait any more can go", host.end() == 0)
+
+
+def lying_host(_):
+    """What a host with a changed player could say at the start. A guest believes none of it: no game, and nothing of their own is touched."""
+    if WHICH != "dolphin":
+        return
+    env, seats = {"PLAYER_TEST_SHARED": "1 4"}, [1, 2]
+    n = lambda *x: struct.pack(f">{len(x)}I", *x)
+    devices = n(8, 0xFF, 0xFF, 0xFF)  # in the slots A, B and the two inside
+    lies = {"the memory card lies somewhere else": (n(3) + b"USA", n(3) + b"../"),
+            "slot A has a whole card": (devices, n(1, 0xFF, 0xFF, 0xFF)), "the console has a network card": (devices, n(8, 0xFF, 12, 0xFF)),
+            "the console has a microphone": (devices, n(8, 4, 0xFF, 0xFF)), "its memory has another size": (b"\0" + n(0x01800000, 0x04000000), b"\1" + n(0x80000001, 0x04000000)),
+            "you are number 1": (b"\0\2\0\2", b"\0\2\0\1"), "you have left": (b"\0\2\xA6\0", b"\0\2\x11\2")}
+
+    def one(what):
+        name = f"{DATA}l{list(lies).index(what)}"
+        way, own = Way(lies[what]), os.path.join(name + "2", "GC", "USA", "Card A", "own.gci")
+        os.makedirs(os.path.dirname(own)), open(own, "wb").write(b"mine")
+        both = [Player("play", "--shared", "--parent", Parent().hwnd, "--game", SHOWS, data=name + str(seat), env=env) for seat in seats]
+        both[0].tell("net", seat=1, host=1, seats=seats, ports=[way.ports()[1]])
+        way.to_host = ("127.0.0.1", both[0].until("net", secs=40, **{"is": "open"})["port"])
+        both[1].tell("net", seat=2, host=1, seats=seats, ports=[way.ports()[0]])
+        if what == "you have left":  # it knows better, and plays
+            both[1].until("started", secs=40), both[1].until("alive")
+            ok = both[1].end() == 0
+        else:
+            ok = both[1].until("error", secs=40)["code"] == "cant_play_together" and both[1].p.wait(10) == 1 and not any(e["ev"] == "started" for e in both[1].seen)
+        both[0].end()
+        strange = [f for f in os.listdir(HERE) if f not in before_]
+        check(f"the host says: {what}. The guest doesn't believe it", way.lied and ok and open(own, "rb").read() == b"mine" and not strange, way.lied, strange, both[1].seen[-2:])
+    before_ = set(os.listdir(HERE)) | {f"data \u00fcl{i}{s}" for i in range(len(lies)) for s in seats} | {f"data \u00fc{x}" for x in [*range(20), *(f"lane{i}" for i in range(4)), *(f"s{i}" for i in range(5))]}
+
+    def safe(what):
+        try:
+            one(what)
+        except AssertionError as e:
+            check(f"the host says: {what}. The guest doesn't believe it", False, str(e)[-300:])
+    for some in (list(lies)[:4], list(lies)[4:]):
+        threads = [threading.Thread(target=safe, args=(what,)) for what in some]
+        [t.start() for t in threads], [t.join() for t in threads]
 
 
 def lists(_):
@@ -936,7 +980,7 @@ before = registry()
 home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os.path.expanduser("~"), "Documents", "Dolphin Emulator")]
 had = [os.path.exists(h) for h in home]
 ONLY = sys.argv[2:]
-JOBS = ((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (dead_zones, Parent()), (room, Parent()), (shared, None), (menus, None), (beside, Parent()), (stranger, None), (crashes, Parent()), (crashes_in_the_game, Parent()))
+JOBS = ((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (dead_zones, Parent()), (room, Parent()), (shared, None), (lying_host, None), (menus, None), (beside, Parent()), (stranger, None), (crashes, Parent()), (crashes_in_the_game, Parent()))
 together(*[j for j in JOBS if not ONLY or j[0].__name__ in ONLY])
 if WHICH == "stand-in" and not ONLY:
     together((stand_in, Parent()))

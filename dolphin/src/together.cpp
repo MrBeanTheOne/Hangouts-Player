@@ -23,12 +23,14 @@
 #include "Common/ENet.h"
 #include "Common/FileUtil.h"
 #include "Core/Boot/Boot.h"
+#include "Core/Config/MainSettings.h"
 #include "Core/Config/NetplaySettings.h"
 #include "Core/Core.h"
 #include "Core/IOS/FS/FileSystem.h"
 #include "Core/NetPlayClient.h"
 #include "Core/NetPlayServer.h"
 #include "Core/System.h"
+#include "Core/WiiRoot.h"
 #include "UICommon/GameFile.h"
 
 #include "shell.h"
@@ -39,7 +41,8 @@ using Clock = std::chrono::steady_clock;
 using Shell::Json;
 using namespace std::chrono_literals;
 
-// Everybody's game runs by then, or nobody's does.
+// Nobody new and nothing more of the host's saves for so long: then the game doesn't begin. (The saves of a Wii game can be 15 MB,
+// which takes two minutes.)
 constexpr auto ALL_IN = 30s;
 // So that everybody's way there and back has been measured before the first buttons count.
 constexpr auto MEASURED = 1200ms;
@@ -120,21 +123,24 @@ public:
     Config::SetCurrent(Config::NETPLAY_USE_INDEX, false);
     Config::SetCurrent(Config::NETPLAY_ENABLE_QOS, false);
     Config::SetCurrent(Config::NETPLAY_SYNC_CODES, false);  // there are none
+    Config::SetCurrent(Config::MAIN_WII_SD_CARD, false);    // everybody has another one, and a guest's own stays as it is
     Config::SetCurrent(Config::NETPLAY_ENABLE_CHUNKED_UPLOAD_LIMIT, true);
     Config::SetCurrent(Config::NETPLAY_CHUNKED_UPLOAD_LIMIT, SAVES_KBIT);
 
-    const auto until = Clock::now() + ALL_IN;
+    m_moved = Clock::now();
     if (Hosts() && !Listen())
       return Shell::Fail("no_net", "Can't listen on this PC");
-    for (; Clock::now() < until && !m_over; std::this_thread::sleep_for(15ms))
+    for (; Clock::now() - m_moved.load() < ALL_IN && !m_over; std::this_thread::sleep_for(15ms))
     {
       if (Shell::Stopping())
         return true;
       // (the host may not be there yet)
-      if (!m_client && !Join(m_others.ports.front()))
+      if (!m_client)
       {
-        if (m_other_version)
-          return Shell::Fail("cant_play_together", "The host has another version");
+        if (Join(m_others.ports.front()))
+          Common::ENet::HearOnly({static_cast<u16>(m_others.ports.front())});
+        else if (m_other_version)
+          return Shell::Fail("cant_play_together", "The host has another version, or isn't a player of ours");
         continue;
       }
       Core::HostDispatchJobs(Core::System::GetInstance());
@@ -147,20 +153,24 @@ public:
       else
         SayWhoIsIn(WhoIsIn());
     }
-    return Shell::Fail("not_all_came", "");
+    // (at a guest that's a start that no player of ours sends)
+    return m_refused && !Hosts() ? Shell::Fail("cant_play_together", "The host's start isn't one of ours") : Shell::Fail("not_all_came", "");
   }
 
   void Poll()
   {
-    if (m_over || !m_booted)
+    // (a game that's still loading can't end in order, and it has only so long for that)
+    if (m_over || m_finished || !m_booted || Core::GetState(Core::System::GetInstance()) == Core::State::Starting)
       return;
+    if (const int seat = m_gone.exchange(0))
+      return End("gone", "seat", Json(seat));
     const auto now = Clock::now();
     if (const auto at = m_stopped.load(); at != Clock::time_point{})
     {
       if (m_waits)
         Gone(m_waits);
-      else if (m_leaving || now - at > SAYS_WHO)
-        m_over = true;
+      else if (now - at > SAYS_WHO)
+        Finish();
       return;
     }
     if (const auto at = m_apart.load(); at != Clock::time_point{} && now - at > APART_IF_STILL_ON)
@@ -185,7 +195,7 @@ public:
 
   bool Leave()
   {
-    m_leaving = true;
+    m_finished = true;
     if (m_client)
       m_client->Stop();
     return !Hosts();
@@ -195,6 +205,8 @@ public:
   void Close()
   {
     m_client.reset(), m_server.reset();
+    if (Hosts())
+      Core::UnmarkSession();  // its saves are back where they belong
     // A Wii game's copy of the host's saves goes by itself. (After a crash the next game clears both away.)
     if (const std::string copy = File::GetUserPath(D_GCUSER_IDX) + GC_MEMCARD_NETPLAY DIR_SEP; !Hosts() && File::Exists(copy))
       File::DeleteDirRecursively(copy);
@@ -204,14 +216,18 @@ public:
 
   void BootGame(const std::string& file, std::unique_ptr<BootSessionData> session) override
   {
+    const std::vector<u64> titles = session->GetWiiSyncTitles();
     auto boot = BootParameters::GenerateFromFile(file, std::move(*session));
     m_booted = boot ? m_start(std::move(boot)) : Shell::Fail("cant_open", "Dolphin doesn't know this file");
     m_plays = *m_booted;
+    if (*m_booted && Hosts())
+      Core::MarkSession(titles);
   }
   void StopGame() override { m_stopped = Clock::now(), Shell::Wake(); }
   bool IsHosting() const override { return Hosts(); }
   void OnMsgStartGame() override
   {
+    m_gone = 0;  // whoever went before this may have come again
     Core::QueueHostJob([this](Core::System&) { m_client->StartGame(m_game->GetFilePath()); }, true);  // true: nothing runs yet
   }
   void OnPlayerDisconnect(const std::string& who) override
@@ -227,7 +243,7 @@ public:
   }
   void OnConnectionLost() override { Gone(m_others.host); }
   void OnConnectionError(const std::string& text) override { Shell::SayText("note", text); }
-  void OnGameStartAborted() override { m_over = true; }
+  void OnGameStartAborted() override { m_refused = true, m_over = true; }
   void AppendChat(const std::string& text) override { Shell::SayText("note", text); }
   std::shared_ptr<const UICommon::GameFile> FindGameFile(const NetPlay::SyncIdentifier& id, NetPlay::SyncIdentifierComparison* found) override
   {
@@ -267,7 +283,7 @@ public:
   void OnIndexRefreshFailed(std::string) override {}
   void ShowChunkedProgressDialog(const std::string&, u64, std::span<const int>) override {}
   void HideChunkedProgressDialog() override {}
-  void SetChunkedProgress(int, u64) override {}
+  void SetChunkedProgress(int, u64) override { m_moved = Clock::now(); }
 
 private:
   bool Hosts() const { return m_others.seat == m_others.host; }
@@ -336,6 +352,7 @@ private:
     if (in == m_in)
       return;
     m_in = in;
+    m_moved = Clock::now();
     picojson::array seats;
     for (const int seat : in)
       seats.push_back(Json(seat));
@@ -453,24 +470,37 @@ private:
       Say("even");
   }
 
+  // From any thread. It's said by the main one, once the game plays: somebody can go while it's still booting.
   void Gone(int seat)
   {
-    if (!m_leaving && m_plays)
-      End("gone", "seat", Json(seat));
+    m_gone = seat;
+    Shell::Wake();
   }
 
   void End(const char* is, const char* key = nullptr, picojson::value value = {})
   {
-    if (m_over.exchange(true))
-      return;
     Say(is, key, std::move(value));
-    Shell::Wake();
+    Finish();
+  }
+
+  // Nobody waits for a guest's copy of the game. The host's ends in order, as alone: a Wii game hears its power button and may be
+  // writing a save, which goes back to the host's own only after that.
+  void Finish()
+  {
+    m_finished = true;
+    if (Hosts())
+      Shell::AskToStop();
+    else
+      m_over = true, Shell::Wake();
   }
 
   const Engine::Others m_others;
   const Together::Start m_start;
   const std::shared_ptr<const UICommon::GameFile> m_game;
-  std::atomic<bool> m_over = false, m_leaving = false, m_other_game = false, m_plays = false;
+  std::atomic<int> m_gone = 0;
+  bool m_finished = false;
+  std::atomic<Clock::time_point> m_moved = Clock::time_point{};
+  std::atomic<bool> m_over = false, m_other_game = false, m_plays = false, m_refused = false;
   std::atomic<Clock::time_point> m_apart = Clock::time_point{}, m_stopped = Clock::time_point{};
   std::optional<bool> m_booted;  // the main thread's; the others look at m_plays
   bool m_asked = false, m_other_version = false;

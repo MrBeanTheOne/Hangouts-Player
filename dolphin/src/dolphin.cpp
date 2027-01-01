@@ -45,6 +45,7 @@
 #include "Core/PowerPC/JitInterface.h"
 #include "Core/State.h"
 #include "Core/System.h"
+#include "Core/WiiRoot.h"
 #include "Core/TitleDatabase.h"
 #include "DiscIO/Enums.h"
 #include "DiscIO/VolumeDisc.h"
@@ -748,16 +749,17 @@ bool OpenFolder(const Engine::Options& options, const std::string& own = "")
 
 // ---- a room ----
 
-// In a room others can send packets into the game. Whoever gets the better of it and of Dolphin can't start a program
-// from here at least.
+// In a room others can send packets into the game, and with one picture for all into Dolphin itself. Whoever gets the better of
+// them can't start a program from here at least, nor take all of the PC's memory (a game needs about 1 GB).
 bool AloneInItsJob()
 {
-  JOBOBJECT_BASIC_LIMIT_INFORMATION limit = {};
-  limit.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-  limit.ActiveProcessLimit = 1;
+  JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {};
+  limit.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+  limit.BasicLimitInformation.ActiveProcessLimit = 1;
+  limit.ProcessMemoryLimit = SIZE_T{4} << 30;
   // (kept open: the limit goes with it)
   const HANDLE job = CreateJobObjectW(nullptr, nullptr);
-  return SetInformationJobObject(job, JobObjectBasicLimitInformation, &limit, sizeof(limit)) &&
+  return SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof(limit)) &&
          AssignProcessToJobObject(job, GetCurrentProcess());
 }
 
@@ -1254,6 +1256,8 @@ bool Begin(std::unique_ptr<BootParameters> boot, const Room* room);
 
 bool Boot(const std::string& game, const Room* room, const Others* others)
 {
+  if (Core::RescueSession())
+    Shell::SayText("note", "the last game with others didn't end in order, and its saves are back now");
   if (!others)
     return Begin(BootParameters::GenerateFromFile(game), room);
   if (!AloneInItsJob())
