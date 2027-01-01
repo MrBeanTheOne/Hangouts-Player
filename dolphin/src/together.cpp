@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <thread>
@@ -360,22 +361,31 @@ private:
     return 0;
   }
 
-  // The host's. Longer at once, shorter only when it has been too long for half a minute: each change is a hitch.
+  // The host's, once a second. One slow answer is no slow way, so the middle of the last five counts. Longer when two seconds in
+  // a row ask for it, shorter only when it has been too long for half a minute: each change is a hitch.
   void SetDelay(Clock::time_point now)
   {
     std::vector<u32> ways;
     for (const auto& one : m_server->GetPeople())
     {
-      if (one.pid != 1)
-        ways.push_back(one.ping);
+      if (one.pid == 1)
+        continue;
+      auto& last = m_pings[one.pid];
+      last.push_back(one.ping);
+      if (last.size() > 5)
+        last.erase(last.begin());
+      auto sorted = last;
+      std::ranges::sort(sorted);
+      ways.push_back(sorted[sorted.size() / 2]);
     }
     const unsigned int steps = Steps(std::move(ways), m_rules.asks);
+    m_more = steps > m_steps ? m_more + 1 : 0;
     if (steps + 1 >= m_steps)
       m_enough = now, m_lower = 0;
     else
       m_lower = std::max(m_lower, steps);
-    if (steps > m_steps)
-      m_server->AdjustPadBufferSize(m_steps = steps);
+    if (!m_steps || m_more >= 2)
+      m_server->AdjustPadBufferSize(m_steps = steps), m_more = 0;
     else if (now - m_enough > 30s)
       m_server->AdjustPadBufferSize(m_steps = m_lower), m_enough = now, m_lower = 0;
   }
@@ -446,7 +456,8 @@ private:
   bool m_asked = false, m_other_version = false;
   std::vector<int> m_in;
   size_t m_were_in = 0;
-  unsigned int m_steps = 0, m_lower = 0;
+  unsigned int m_steps = 0, m_lower = 0, m_more = 0;
+  std::map<NetPlay::PlayerId, std::vector<u32>> m_pings;
   int m_waits = 0, m_fine = 0, m_slow_for = 0, m_slow_seat = 0, m_said_slow = 0;
   Clock::time_point m_since{}, m_looked{}, m_enough{}, m_missing{};
   std::unique_ptr<NetPlay::NetPlayServer> m_server;
