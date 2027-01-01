@@ -169,7 +169,7 @@ For consoles whose games play over the network. **The console reaches Hangouts a
 ## A game with one picture for all
 For games that several people play in front of one screen. **Every PC runs the whole game, on everybody's buttons, in step:** so all see the same. Nobody's picture goes over the network, only buttons, and before the start the host's saves for this game.
 
-**Which games,** says a file in the folder `shared` beside the player's program, `shared\<id>r<revision>`. Its first line has three numbers: one that goes up when two versions can't play this game together (a new release of the emulator always is one, and so is any change to what a game computes with), the most people, and how often in a second the game asks for the buttons. Such a game is never in `rooms`, too: that folder means a game's own online mode.
+**Which games,** says a file in the folder `shared` beside the player's program, `shared\<id>r<revision>`. Its first line has two numbers: one that goes up when two versions can't play this game together (a new release of the emulator always is one, and so is any change to what a game computes with), and the most people. Such a game is never in `rooms`, too: that folder means a game's own online mode.
 
 `net` says four things: this PC's own `seat`, the seat of the `host`, all the `seats` in the game, and `ports` on 127.0.0.1:
 - **at the host:** for each of the others, in the order of `seats`, the port that their packets come from. The player says with `open` which port it listens on, on 127.0.0.1 only, and hears nobody but these.
@@ -181,7 +181,7 @@ For games that several people play in front of one screen. **Every PC runs the w
 |---|---|---|
 | `open` | `port` | Only at the host, first of all: where the others' packets go |
 | `in` | `seats` | Who is there so far, this PC too. Once everybody is, the game starts, and `started` comes as always |
-| `delay` | `ms` | How much later than pressed a button counts, for everybody alike. The host sets it by the slowest way, and again while they play |
+| `delay` | `ms` | How much later than pressed a button counts, for everybody alike: once the game runs, and when it changes. The host sets it by the slowest way |
 | `slow` | `seat` | For three seconds the game has had to wait for this one again and again, so it's slow for everybody |
 | `even` | | Not any more, for five seconds |
 | `waits` | `seat` | The picture stands still: nothing has come from this one for 1.5 s. After 15 s it ends by itself |

@@ -53,10 +53,11 @@ constexpr auto SAYS_WHO = 400ms;
 // What the host's saves may take of a line, for each guest.
 constexpr u32 SAVES_KBIT = 1000;
 
-// shared\<release>, its first line: see PLAYER.md
+// shared\<release>, its first line: see PLAYER.md. (The player has no use for the number: NetPlay compares Dolphin's own version
+// and the game, and Hangouts the number.)
 struct Rules
 {
-  int number = 0, most = 0, asks = 0;
+  int number = 0, most = 0;
 };
 
 std::optional<Rules> ReadRules(const UICommon::GameFile& game)
@@ -69,7 +70,7 @@ std::optional<Rules> ReadRules(const UICommon::GameFile& game)
     line = test;
   std::istringstream in(line);
   Rules rules;
-  if (!(in >> rules.number >> rules.most >> rules.asks) || rules.asks < 30 || rules.asks > 1000)
+  if (!(in >> rules.number >> rules.most))
     return std::nullopt;
   return rules;
 }
@@ -77,7 +78,7 @@ std::optional<Rules> ReadRules(const UICommon::GameFile& game)
 // How many of the game's questions a button waits before it counts, from each guest's way to the host and back in ms.
 // Measured with both games (2026-12-31): 1.6 times the way from player to player plays as smoothly as no way at all, also with
 // a packet in a hundred lost. Below, a game on one home's network still gets what Windows' own clock takes.
-unsigned int Steps(std::vector<u32> there_and_back, int asks)
+unsigned int Steps(std::vector<u32> there_and_back, double asks)
 {
   std::ranges::sort(there_and_back, std::greater{});
   double way = 0;  // the longest: from guest to guest by the host, or with two people the host's own
@@ -101,7 +102,6 @@ public:
     const auto rules = ReadRules(*m_game);
     if (!rules || m_others.seats.size() > static_cast<size_t>(rules->most))
       return Shell::Fail("cant_play_together", "Not known to run in step, or not with so many");
-    m_rules = *rules;
     Config::SetCurrent(Config::NETPLAY_USE_INDEX, false);
     Config::SetCurrent(Config::NETPLAY_ENABLE_QOS, false);
     Config::SetCurrent(Config::NETPLAY_SYNC_CODES, false);  // there are none
@@ -153,10 +153,16 @@ public:
     LookWhoIsMissing(now);
     if (now - m_looked < 1s)
       return;
+    const double seconds = std::chrono::duration<double>(now - m_looked).count();
     m_looked = now;
+    // How often it asks is the game's own, and may differ from one part of it to the next. While it loads it doesn't ask at all.
+    if (const double asks = m_client->TakeAsked() / seconds; asks >= 20 && seconds < 2)
+      m_asks = std::abs(asks - m_asks) > 0.1 * m_asks ? asks : m_asks;
     LookWhoIsSlow();
     if (Hosts())
       SetDelay(now);
+    if (const int ms = static_cast<int>(std::lround(m_steps_now * 1000 / m_asks)); std::abs(ms - m_said_ms) > 2)
+      Say("delay", "ms", Json(m_said_ms = ms));
   }
 
   bool Over() const { return m_over; }
@@ -191,10 +197,7 @@ public:
     if (const auto seat = Seat(who))
       Gone(*seat);
   }
-  void OnPadBufferChanged(u32 steps) override
-  {
-    Say("delay", "ms", Json(static_cast<int>(std::lround(steps * 1000.0 / m_rules.asks))));
-  }
+  void OnPadBufferChanged(u32 steps) override { m_steps_now = steps; }
   void OnDesync(u32 frame, const std::string& who) override
   {
     Shell::SayText("note", fmt::format("seat {} is out of step at {}", who, frame));
@@ -346,6 +349,7 @@ private:
       return;
     m_asked = true;
     m_server->SetPadMapping(pads);
+    m_server->SetWiimoteMapping({});  // in a Wii game NetPlay gives everybody one of those, too, and then the game waits for them
     SetDelay(now);
     if (!m_server->RequestStartGame())
       m_over = true;
@@ -379,7 +383,7 @@ private:
       std::ranges::sort(sorted);
       ways.push_back(sorted[sorted.size() / 2]);
     }
-    const unsigned int steps = Steps(std::move(ways), m_rules.asks);
+    const unsigned int steps = Steps(std::move(ways), m_asks);
     m_more = steps > m_steps ? m_more + 1 : 0;
     if (steps + 1 >= m_steps)
       m_enough = now, m_lower = 0;
@@ -450,7 +454,6 @@ private:
   const Engine::Others m_others;
   const Together::Start m_start;
   const std::shared_ptr<const UICommon::GameFile> m_game;
-  Rules m_rules;
   std::atomic<bool> m_over = false, m_leaving = false, m_other_game = false, m_plays = false;
   std::atomic<Clock::time_point> m_apart = Clock::time_point{}, m_stopped = Clock::time_point{};
   std::optional<bool> m_booted;  // the main thread's; the others look at m_plays
@@ -459,6 +462,9 @@ private:
   size_t m_were_in = 0;
   unsigned int m_steps = 0, m_lower = 0, m_more = 0;
   std::map<NetPlay::PlayerId, std::vector<u32>> m_pings;
+  double m_asks = 120;  // a second; both games known so far, until it has been counted
+  std::atomic<u32> m_steps_now = 0;
+  int m_said_ms = 0;
   int m_waits = 0, m_fine = 0, m_slow_for = 0, m_slow_seat = 0, m_said_slow = 0;
   Clock::time_point m_since{}, m_looked{}, m_enough{}, m_missing{};
   std::unique_ptr<NetPlay::NetPlayServer> m_server;

@@ -59,7 +59,7 @@ index 3741be1..f2e715d 100644
  
  // used for traversal packets and wake-up packets
 diff --git a/Source/Core/Core/NetPlayClient.cpp b/Source/Core/Core/NetPlayClient.cpp
-index 229fb4e..eef7eca 100644
+index 229fb4e..f0a5a9e 100644
 --- a/Source/Core/Core/NetPlayClient.cpp
 +++ b/Source/Core/Core/NetPlayClient.cpp
 @@ -158,7 +158,7 @@ NetPlayClient::NetPlayClient(const std::string& address, const u16 port, NetPlay
@@ -134,7 +134,7 @@ index 229fb4e..eef7eca 100644
  const NetSettings& NetPlayClient::GetNetSettings() const
  {
    return m_net_settings;
-@@ -2101,14 +2138,23 @@ bool NetPlayClient::GetNetPads(const int pad_nb, const bool batching, GCPadStatu
+@@ -2101,17 +2138,28 @@ bool NetPlayClient::GetNetPads(const int pad_nb, const bool batching, GCPadStatu
  
    // Now, we either use the data pushed earlier, or wait for the
    // other clients to send it to us
@@ -163,11 +163,16 @@ index 229fb4e..eef7eca 100644
    }
  
    m_pad_buffer[pad_nb].Pop(*pad_status);
++  if (IsFirstInGamePad(pad_nb))
++    ++m_asked;
+ 
+   auto& movie = Core::System::GetInstance().GetMovie();
+   if (movie.IsRecordingInput())
 diff --git a/Source/Core/Core/NetPlayClient.h b/Source/Core/Core/NetPlayClient.h
-index b0fa0dc..50e334b 100644
+index b0fa0dc..1b6dc82 100644
 --- a/Source/Core/Core/NetPlayClient.h
 +++ b/Source/Core/Core/NetPlayClient.h
-@@ -113,6 +113,16 @@ public:
+@@ -113,6 +113,18 @@ public:
    ~NetPlayClient() override;
  
    std::vector<const Player*> GetPlayers();
@@ -179,18 +184,21 @@ index b0fa0dc..50e334b 100644
 +  int WaitsFor() const { return m_waits_for; }
 +  // How long the game has waited for that controller since this was asked last.
 +  u32 TakeWaitedMs(int pad) { return m_waited_ms[pad].exchange(0); }
++  // How often the game has asked for the buttons since this was asked last.
++  u32 TakeAsked() { return m_asked.exchange(0); }
 +  // How long ago anything came from the host.
 +  u32 SilentMs() const;
    const NetSettings& GetNetSettings() const;
  
    // Called from the GUI thread.
-@@ -320,6 +330,9 @@ private:
+@@ -320,6 +332,10 @@ private:
    std::thread m_game_digest_thread;
    bool m_should_compute_game_digest = false;
    Common::Event m_gc_pad_event;
 +  ConnectionError m_why_not = ConnectionError::NoError;
 +  std::atomic<int> m_waits_for = -1;
 +  std::array<std::atomic<u32>, 4> m_waited_ms{};
++  std::atomic<u32> m_asked = 0;
    Common::Event m_wii_pad_event;
    Common::Event m_first_pad_status_received_event;
    Common::Event m_wait_on_input_event;
@@ -222,7 +230,7 @@ index 7b35360..3d23a75 100644
  enum : u8
  {
 diff --git a/Source/Core/Core/NetPlayServer.cpp b/Source/Core/Core/NetPlayServer.cpp
-index 518f3c4..16195b6 100644
+index 518f3c4..b3ebe6e 100644
 --- a/Source/Core/Core/NetPlayServer.cpp
 +++ b/Source/Core/Core/NetPlayServer.cpp
 @@ -152,11 +152,12 @@ NetPlayServer::NetPlayServer(const u16 port, const bool forward_port, NetPlayUI*
@@ -239,7 +247,7 @@ index 518f3c4..16195b6 100644
        m_server->mtu = std::min(m_server->mtu, NetPlay::MAX_ENET_MTU);
        m_server->intercept = Common::ENet::InterceptCallback;
      }
-@@ -760,11 +761,36 @@ void NetPlayServer::SendChunkedToClients(NetPacket&& packet, const PlayerId skip
+@@ -760,11 +761,39 @@ void NetPlayServer::SendChunkedToClients(NetPacket&& packet, const PlayerId skip
    m_chunked_data_event.Set();
  }
  
@@ -272,11 +280,14 @@ index 518f3c4..16195b6 100644
    MessageID mid{};
    packet >> mid;
 +  if (!packet || !IsOurs(mid))
++  {
++    m_dialog->AppendChat(fmt::format("player {} says {:#x}, which isn't read", player.pid, static_cast<u8>(mid)));
 +    return 1;
++  }
  
    INFO_LOG_FMT(NETPLAY, "Got client message: {:x} from client {}", static_cast<u8>(mid),
                 player.pid);
-@@ -2328,6 +2354,15 @@ void NetPlayServer::SendResponseToAllPlayers(const MessageID message_id, Data&&.
+@@ -2328,6 +2357,15 @@ void NetPlayServer::SendResponseToAllPlayers(const MessageID message_id, Data&&.
    SendToClients(response);
  }
  

@@ -526,7 +526,7 @@ class Way:
 
 def shared(_):
     """A game with one picture for all, with three players on this PC."""
-    env, seats = {"PLAYER_TEST_SHARED": "1 4 60"}, [1, 2, 4]
+    env, seats = {"PLAYER_TEST_SHARED": "1 4"}, [1, 2, 4]
     net = lambda p, what=None: [{k: v for k, v in e.items() if k != "ev"} for e in p.seen if e["ev"] == "net" and what in (None, e["is"])]
     if WHICH == "stand-in":
         for name, want in (("gone", ["waits", "gone"]), ("apart", ["apart"])):
@@ -566,7 +566,10 @@ def shared(_):
     for p in everybody:
         p.until("started")
     check("it starts once all are there, and says who is", all(net(p, "in")[-1]["seats"] == seats for p in everybody), [net(p, "in") for p in everybody])
-    check("a button's delay is the same for all", len({net(p, "delay")[-1]["ms"] for p in everybody}) == 1 and net(host, "delay")[-1]["ms"] >= 17, [net(p, "delay") for p in everybody])
+    for p in everybody:
+        p.until("net", **{"is": "delay"})
+    last = [net(p, "delay")[-1]["ms"] for p in everybody]  # (each counts for itself how often the game asks)
+    check("a button's delay is the same for all", max(last) - min(last) <= 4 and net(host, "delay")[-1]["ms"] >= 17, [net(p, "delay") for p in everybody])
     host.tell("pause"), guests[2].tell("save", slot=1), guests[2].tell("load", slot=1)
     for p in everybody:
         p.seen.clear(), [p.until("alive") for _ in range(4)]
