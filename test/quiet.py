@@ -35,7 +35,10 @@ class WNDCLASS(C.Structure):
 
 class Parent:
     """A top-level window that's never shown, on a thread that pumps."""
+    all = []  # they stay: the windows share the first one's procedure, and without it every player waits for its parent for ever
+
     def __init__(self):
+        self.all.append(self)
         # (WM_APP: busy for that many ms, answering nothing)
         self.proc = PROC(lambda h, m, w, l: time.sleep(w / 1000) or 0 if m == 0x8000 else u.DefWindowProcW(h, m, w, l))
         ready = threading.Event()
