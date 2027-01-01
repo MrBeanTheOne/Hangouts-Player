@@ -19,6 +19,7 @@
 
 #include <fmt/format.h>
 
+#include "Common/CommonPaths.h"
 #include "Common/ENet.h"
 #include "Common/FileUtil.h"
 #include "Core/Boot/Boot.h"
@@ -191,7 +192,13 @@ public:
   }
 
   // (the client first: at the host it talks to the server)
-  void Close() { m_client.reset(), m_server.reset(); }
+  void Close()
+  {
+    m_client.reset(), m_server.reset();
+    // A Wii game's copy of the host's saves goes by itself. (After a crash the next game clears both away.)
+    if (const std::string copy = File::GetUserPath(D_GCUSER_IDX) + GC_MEMCARD_NETPLAY DIR_SEP; !Hosts() && File::Exists(copy))
+      File::DeleteDirRecursively(copy);
+  }
 
   // ---- what NetPlay asks and tells, mostly from its own thread ----
 

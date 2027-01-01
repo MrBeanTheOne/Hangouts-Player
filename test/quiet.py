@@ -567,7 +567,7 @@ def shared(_):
         p.until("started")
     check("it starts once all are there, and says who is", all(net(p, "in")[-1]["seats"] == seats for p in everybody), [net(p, "in") for p in everybody])
     for p in everybody:
-        p.until("net", **{"is": "delay"})
+        net(p, "delay") or p.until("net", **{"is": "delay"})  # (it may come before `started`)
     last = [net(p, "delay")[-1]["ms"] for p in everybody]  # (each counts for itself how often the game asks)
     check("a button's delay is the same for all", max(last) - min(last) <= 4 and net(host, "delay")[-1]["ms"] >= 17, [net(p, "delay") for p in everybody])
     host.tell("pause"), guests[2].tell("save", slot=1), guests[2].tell("load", slot=1)
@@ -585,10 +585,13 @@ def shared(_):
     way.to_host = ("127.0.0.1", host.until("net", **{"is": "open"})["port"])
     guest = start(2, 3, [way.ports()[0]], [2, 3])
     host.until("started"), guest.until("started"), guest.until("alive")
+    copy = f"{DATA}s2/GC/NetPlayTemp"
+    there = os.path.exists(copy)
     t = time.time()
     left = guest.end()
     host.until("ended")
     check("who leaves in order ends it for the other one, and nobody is out of step", left == 0 == host.p.wait(5) and not net(host, "apart") + net(guest, "apart"), f"{time.time() - t:.1f} s", net(host))
+    check("and the guest's copy of the host's saves goes with it", there and not os.path.exists(copy), there, os.path.exists(copy))
     host = start(1, 1, [5000], [1, 2])
     host.until("net", **{"is": "open"})
     check("who doesn't want to wait any more can go", host.end() == 0)
