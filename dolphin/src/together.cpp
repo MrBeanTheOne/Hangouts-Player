@@ -162,6 +162,8 @@ public:
     // (a game that's still loading can't end in order, and it has only so long for that)
     if (m_over || m_finished || !m_booted || Core::GetState(Core::System::GetInstance()) == Core::State::Starting)
       return;
+    if (!m_titles.empty())
+      Core::MarkSession(std::exchange(m_titles, {}));  // (by now all of them are in the game's own folder)
     if (const int seat = m_gone.exchange(0))
       return End("gone", "seat", Json(seat));
     const auto now = Clock::now();
@@ -205,8 +207,6 @@ public:
   void Close()
   {
     m_client.reset(), m_server.reset();
-    if (Hosts())
-      Core::UnmarkSession();  // its saves are back where they belong
     // A Wii game's copy of the host's saves goes by itself. (After a crash the next game clears both away.)
     if (const std::string copy = File::GetUserPath(D_GCUSER_IDX) + GC_MEMCARD_NETPLAY DIR_SEP; !Hosts() && File::Exists(copy))
       File::DeleteDirRecursively(copy);
@@ -220,8 +220,8 @@ public:
     auto boot = BootParameters::GenerateFromFile(file, std::move(*session));
     m_booted = boot ? m_start(std::move(boot)) : Shell::Fail("cant_open", "Dolphin doesn't know this file");
     m_plays = *m_booted;
-    if (*m_booted && Hosts())
-      Core::MarkSession(titles);
+    if (Hosts())
+      m_titles = titles;
   }
   void StopGame() override { m_stopped = Clock::now(), Shell::Wake(); }
   bool IsHosting() const override { return Hosts(); }
@@ -504,6 +504,7 @@ private:
   std::atomic<Clock::time_point> m_apart = Clock::time_point{}, m_stopped = Clock::time_point{};
   std::optional<bool> m_booted;  // the main thread's; the others look at m_plays
   bool m_asked = false, m_other_version = false;
+  std::vector<u64> m_titles;  // the host's saves that the game has, until they're marked
   std::vector<int> m_in;
   size_t m_were_in = 0;
   unsigned int m_steps = 0, m_lower = 0, m_more = 0;

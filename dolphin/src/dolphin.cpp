@@ -1256,8 +1256,8 @@ bool Begin(std::unique_ptr<BootParameters> boot, const Room* room);
 
 bool Boot(const std::string& game, const Room* room, const Others* others)
 {
-  if (Core::RescueSession())
-    Shell::SayText("note", "the last game with others didn't end in order, and its saves are back now");
+  if (const auto rescued = Core::RescueSession(); rescued != Core::Rescued::Nothing)
+    Shell::SayText("note", rescued == Core::Rescued::Saves ? "the last game with others didn't end in order, and its saves are back now" : "the last game with others didn't end in order, and its saves can't be read");
   if (Core::SessionIsMarked())
   {
     Shell::SayText("note", "the saves of the last game with others can't be brought home now");

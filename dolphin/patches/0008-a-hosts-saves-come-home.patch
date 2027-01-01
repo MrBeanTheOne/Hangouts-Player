@@ -1,5 +1,5 @@
 diff --git a/Source/Core/Core/WiiRoot.cpp b/Source/Core/Core/WiiRoot.cpp
-index 0f3397f..2127d82 100644
+index 0f3397f..59bf243 100644
 --- a/Source/Core/Core/WiiRoot.cpp
 +++ b/Source/Core/Core/WiiRoot.cpp
 @@ -4,6 +4,7 @@
@@ -18,7 +18,24 @@ index 0f3397f..2127d82 100644
  #include "Core/IOS/IOS.h"
  #include "Core/IOS/Uids.h"
  #include "Core/Movie.h"
-@@ -229,6 +231,69 @@ void InitializeWiiRoot(bool use_temporary)
+@@ -86,13 +88,14 @@ static void RestoreFile(const std::string& path_in_nand)
+     DeleteBackupFile(file_name);
+ }
+ 
+-static void CopySave(FS::FileSystem* source, FS::FileSystem* dest, const u64 title_id)
++static WiiSave::CopyResult CopySave(FS::FileSystem* source, FS::FileSystem* dest,
++                                    const u64 title_id)
+ {
+   dest->CreateFullPath(IOS::PID_KERNEL, IOS::PID_KERNEL, Common::GetTitleDataPath(title_id) + '/',
+                        0, {FS::Mode::ReadWrite, FS::Mode::ReadWrite, FS::Mode::ReadWrite});
+   const auto source_save = WiiSave::MakeNandStorage(source, title_id);
+   const auto dest_save = WiiSave::MakeNandStorage(dest, title_id);
+-  WiiSave::Copy(source_save.get(), dest_save.get());
++  return WiiSave::Copy(source_save.get(), dest_save.get());
+ }
+ 
+ static bool CopyNandFile(FS::FileSystem* source_fs, const std::string& source_file,
+@@ -229,6 +232,88 @@ void InitializeWiiRoot(bool use_temporary)
    s_wii_root_initialized = true;
  }
  
@@ -47,26 +64,25 @@ index 0f3397f..2127d82 100644
 +  }
 +}
 +
-+void UnmarkSession()
++static void UnmarkSession()
 +{
 +  s_mark.Close();
 +  if (SessionIsMarked())
 +    File::Delete(SessionMark());
 +}
 +
-+bool RescueSession()
++Rescued RescueSession()
 +{
 +  std::string text;
 +  const std::string root = File::GetUserPath(D_USER_IDX) + "WiiSession" DIR_SEP;
 +  if (!SessionIsMarked() || !File::ReadFileToString(SessionMark(), text))
-+    return false;
-+  bool rescued = false;
++    return Rescued::Nothing;
++  Rescued rescued = Rescued::Nothing;
 +  if (File::Exists(root))
 +  {
 +    FS::HostFileSystem session{root};
 +    const auto configured = FS::MakeFileSystem(FS::Location::Configured);
 +    const std::string before = File::GetUserPath(D_BACKUP_IDX) + "before-rescue" DIR_SEP;
-+    File::DeleteDirRecursively(before);
 +    std::istringstream in(text);
 +    for (u64 title; in >> std::hex >> title;)
 +    {
@@ -75,10 +91,30 @@ index 0f3397f..2127d82 100644
 +        continue;
 +      const std::string own = Common::GetTitleDataPath(title, Common::FromWhichRoot::Configured);
 +      const std::string kept = before + fmt::format("{:016x}", title);
-+      if (File::Exists(own) && (!File::CreateFullPath(kept + DIR_SEP) || !File::Copy(own, kept)))
-+        return false;  // the mark stays: the next start tries again
-+      CopySave(&session, configured.get(), title);
-+      rescued = true;
++      // Without a copy of what's there nothing is touched. The mark stays then, and the next start tries again.
++      const bool had = File::Exists(own);
++      if (File::Exists(kept))
++        File::DeleteDirRecursively(kept);  // the last time's
++      if (had && (!File::CreateFullPath(kept + DIR_SEP) || !File::Copy(own, kept)))
++        return Rescued::Nothing;
++      const WiiSave::CopyResult result = CopySave(&session, configured.get(), title);
++      if (result == WiiSave::CopyResult::Success)
++      {
++        rescued = Rescued::Saves;
++      }
++      else if (result == WiiSave::CopyResult::CorruptedSource)
++      {
++        // It can't be read and never will be. What was there is as it was.
++        rescued = Rescued::Unreadable;
++      }
++      else
++      {
++        // The old save is gone by now, and the new one isn't whole. If the old one can't be put back, its copy goes where the next
++        // try doesn't clear it away.
++        if (had && !File::Copy(kept, own, true))
++          File::Rename(kept, kept + ".only-copy");
++        return Rescued::Nothing;
++      }
 +    }
 +  }
 +  UnmarkSession();
@@ -88,22 +124,35 @@ index 0f3397f..2127d82 100644
  void ShutdownWiiRoot()
  {
    if (WiiRootIsTemporary())
+@@ -438,5 +523,7 @@ void CleanUpWiiFileSystemContents(const BootSessionData& boot_session_data)
+     WiiSave::Copy(user_save.get(), backup_save.get());
+     WiiSave::Copy(session_save.get(), user_save.get());
+   }
++
++  UnmarkSession();  // home, and before the session's folder goes
+ }
+ }  // namespace Core
 diff --git a/Source/Core/Core/WiiRoot.h b/Source/Core/Core/WiiRoot.h
-index 2b029b2..bacd50d 100644
+index 2b029b2..6f9535d 100644
 --- a/Source/Core/Core/WiiRoot.h
 +++ b/Source/Core/Core/WiiRoot.h
-@@ -26,6 +26,16 @@ enum class RestoreReason
+@@ -26,6 +26,21 @@ enum class RestoreReason
  void InitializeWiiRoot(bool use_temporary);
  void ShutdownWiiRoot();
  
 +// A game with others keeps the host's saves in a folder of its own and copies them back at its end. So that they aren't lost if the
-+// program doesn't get there: `MarkSession` once such a game runs, `UnmarkSession` after its proper end, and `RescueSession` before
++// program doesn't get there: `MarkSession` once such a game runs, so once they're all in there, and `RescueSession` before
 +// the next game, whichever it is, copies them back if the mark is still there. What they replace lies in Backup/before-rescue then.
 +// The mark is held open, so nothing is rescued from a game that's still on. While it's there no other game with others may begin: that
 +// one's folder would take this one's place.
 +void MarkSession(const std::vector<u64>& titles);
-+void UnmarkSession();
-+bool RescueSession();
++enum class Rescued
++{
++  Nothing,     // nothing to rescue, or not now: see SessionIsMarked
++  Saves,
++  Unreadable,  // they're lost
++};
++Rescued RescueSession();
 +bool SessionIsMarked();
 +
  bool WiiRootIsInitialized();
