@@ -104,6 +104,7 @@ public:
     m_rules = *rules;
     Config::SetCurrent(Config::NETPLAY_USE_INDEX, false);
     Config::SetCurrent(Config::NETPLAY_ENABLE_QOS, false);
+    Config::SetCurrent(Config::NETPLAY_SYNC_CODES, false);  // there are none
     Config::SetCurrent(Config::NETPLAY_ENABLE_CHUNKED_UPLOAD_LIMIT, true);
     Config::SetCurrent(Config::NETPLAY_CHUNKED_UPLOAD_LIMIT, SAVES_KBIT);
 
