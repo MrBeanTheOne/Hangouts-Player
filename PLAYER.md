@@ -182,8 +182,8 @@ For games that several people play in front of one screen. **Every PC runs the w
 | `open` | `port` | Only at the host, first of all: where the others' packets go |
 | `in` | `seats` | Who is there so far, this PC too. Once everybody is, the game starts, and `started` comes as always |
 | `delay` | `ms` | How much later than pressed a button counts, for everybody alike: once the game runs, and when it changes. The host sets it by the slowest way |
-| `slow` | `seat` | For three seconds the game has had to wait for this one again and again, so it's slow for everybody |
-| `even` | | Not any more, for five seconds |
+| `slow` | `seat` | For some seconds the game has had to wait for this one again and again, so it's slow for everybody. Never in the first 15 s |
+| `even` | | Not any more |
 | `waits` | `seat` | The picture stands still: nothing has come from this one for 1.5 s. After 15 s it ends by itself |
 | `plays` | | It goes on |
 | `gone` | `seat` | They've left, or can't be reached. The game ends. At a guest it's the host when nothing comes at all, as everything comes through there |

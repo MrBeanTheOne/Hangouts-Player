@@ -50,6 +50,8 @@ constexpr u32 SILENT_MS = 1200;
 constexpr auto APART_IF_STILL_ON = 1500ms;
 // NetPlay says first that the game stops, then who has left: so long the second one has.
 constexpr auto SAYS_WHO = 400ms;
+// Everybody's game still loads and translates a lot then: nobody is called slow for it.
+constexpr auto WARMS_UP = 15s;
 // What the host's saves may take of a line, for each guest.
 constexpr u32 SAVES_KBIT = 1000;
 
@@ -73,6 +75,18 @@ std::optional<Rules> ReadRules(const UICommon::GameFile& game)
   if (!(in >> rules.number >> rules.most))
     return std::nullopt;
   return rules;
+}
+
+// The newest at the back, and no more than `most`. What's in the middle of them.
+template <typename T>
+T Middle(std::vector<T>& last, T newest, size_t most)
+{
+  last.push_back(newest);
+  if (last.size() > most)
+    last.erase(last.begin());
+  auto sorted = last;
+  std::ranges::sort(sorted);
+  return sorted[sorted.size() / 2];
 }
 
 // How many of the game's questions a button waits before it counts, from each guest's way to the host and back in ms.
@@ -155,13 +169,14 @@ public:
       return;
     const double seconds = std::chrono::duration<double>(now - m_looked).count();
     m_looked = now;
-    // How often it asks is the game's own, and may differ from one part of it to the next. While it loads it doesn't ask at all.
+    // How often it asks is the game's own, and may differ from one part of it to the next. While it loads it hardly asks at all,
+    // and right after that more often.
     if (const double asks = m_client->TakeAsked() / seconds; asks >= 20 && seconds < 2)
-      m_asks = std::abs(asks - m_asks) > 0.1 * m_asks ? asks : m_asks;
-    LookWhoIsSlow();
+      m_asks = Middle(m_counts, asks, 9);
+    LookWhoIsSlow(now);
     if (Hosts())
       SetDelay(now);
-    if (const int ms = static_cast<int>(std::lround(m_steps_now * 1000 / m_asks)); std::abs(ms - m_said_ms) > 2)
+    if (const int ms = static_cast<int>(std::lround(m_steps_now * 1000 / m_asks)); std::abs(ms - m_said_ms) > 4)
       Say("delay", "ms", Json(m_said_ms = ms));
   }
 
@@ -375,13 +390,7 @@ private:
     {
       if (one.pid == 1)
         continue;
-      auto& last = m_pings[one.pid];
-      last.push_back(one.ping);
-      if (last.size() > 5)
-        last.erase(last.begin());
-      auto sorted = last;
-      std::ranges::sort(sorted);
-      ways.push_back(sorted[sorted.size() / 2]);
+      ways.push_back(Middle(m_pings[one.pid], one.ping, 5));
     }
     const unsigned int steps = Steps(std::move(ways), m_asks);
     m_more = steps > m_steps ? m_more + 1 : 0;
@@ -414,26 +423,26 @@ private:
       Gone(seat);
   }
 
-  // Once a second: who has held up the game for more than 6 % of it, and whether that goes on.
-  void LookWhoIsSlow()
+  // Once a second: whoever has held up the game for more than 6 % of the last seconds is slow, until it's under 2 %.
+  void LookWhoIsSlow(Clock::time_point now)
   {
-    u32 most = 0;
-    int seat = 0;
-    for (size_t pad = 0; pad < m_others.seats.size(); ++pad)
+    if (m_from == Clock::time_point{})
+      m_from = now;
+    size_t most = 0;
+    for (size_t pad = 0; pad < m_held.size(); ++pad)
     {
-      if (const u32 ms = m_client->TakeWaitedMs(static_cast<int>(pad)); ms > most)
-        most = ms, seat = m_others.seats[pad];
+      const u32 ms = m_client->TakeWaitedMs(static_cast<int>(pad));
+      // (a standstill is said already, and is no slowness)
+      m_held[pad] = now - m_from < WARMS_UP ? 0 : 0.8 * m_held[pad] + 0.2 * std::min<u32>(ms, 300);
+      if (m_held[pad] > m_held[most])
+        most = pad;
     }
-    if (m_waits)
-      most = 0, m_fine = -1;  // that's said already
-    const bool slow = most > 60;
-    m_fine = slow ? 0 : m_fine + 1;
-    m_slow_for = slow && seat == m_slow_seat ? m_slow_for + 1 : slow ? 1 : 0;
-    if (slow)
-      m_slow_seat = seat;
-    if (m_slow_for == 3 && std::exchange(m_said_slow, seat) != seat)
+    if (most >= m_others.seats.size() || m_waits)
+      return;
+    const int seat = m_others.seats[most];
+    if (m_held[most] > 60 && std::exchange(m_said_slow, seat) != seat)
       Say("slow", "seat", Json(seat));
-    if (m_fine >= 5 && std::exchange(m_said_slow, 0))
+    if (m_held[most] < 20 && std::exchange(m_said_slow, 0))
       Say("even");
   }
 
@@ -465,8 +474,10 @@ private:
   double m_asks = 120;  // a second; both games known so far, until it has been counted
   std::atomic<u32> m_steps_now = 0;
   int m_said_ms = 0;
-  int m_waits = 0, m_fine = 0, m_slow_for = 0, m_slow_seat = 0, m_said_slow = 0;
-  Clock::time_point m_since{}, m_looked{}, m_enough{}, m_missing{};
+  int m_waits = 0, m_said_slow = 0;
+  std::array<double, 4> m_held{};  // ms a second, by controller
+  std::vector<double> m_counts;
+  Clock::time_point m_since{}, m_from{}, m_looked{}, m_enough{}, m_missing{};
   std::unique_ptr<NetPlay::NetPlayServer> m_server;
   std::unique_ptr<NetPlay::NetPlayClient> m_client;
 };
