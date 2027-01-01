@@ -51,7 +51,7 @@ bool InputOn();
 // The buttons that are down, by PLAYER.md's names: says them if somebody watches and they changed.
 void Pressed(std::vector<std::string> buttons);
 // Where the sticks stand, in % of the whole way: the left one's x and y, then the right one's. Says it if somebody
-// watches and one has moved, ten times a second at most. Nothing: whatever comes next is news.
+// watches and one has moved. Nothing: whatever comes next is news. The main loop comes by every 8 ms then.
 void Sticks(const std::optional<std::array<int, 4>>& now);
 struct Option
 {

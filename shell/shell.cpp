@@ -556,8 +556,9 @@ void MainLoop(bool with_game)
   while (true)
   {
     const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(next_alive - Clock::now());
-    // often enough for a quick tap on the controller
-    WaitForSingleObject(s_wake, static_cast<DWORD>(std::clamp<long long>(wait.count(), 0, 15)));
+    // often enough for a quick tap on the controller, and where a stick is watched, for it to move evenly
+    const bool sticks = s_watching && !(with_game && Engine::Now() == Engine::State::Running);
+    WaitForSingleObject(s_wake, static_cast<DWORD>(std::clamp<long long>(wait.count(), 0, sticks ? 8 : 15)));
 
     if (s_resized.exchange(false))
       Engine::Resized();
@@ -847,7 +848,6 @@ void SayOptions(const std::vector<Option>& options)
 void Sticks(const std::optional<std::array<int, 4>>& now)
 {
   static std::optional<std::array<int, 4>> before;
-  static Clock::time_point said;
   if (!s_watching || !now)
   {
     before.reset();
@@ -855,11 +855,9 @@ void Sticks(const std::optional<std::array<int, 4>>& now)
   }
   // (a stick that nobody touches still shivers by 1)
   const auto same = [](int a, int b) { return std::abs(a - b) < 2; };
-  const auto time = Clock::now();
-  if (before && (std::ranges::equal(*now, *before, same) || time - said < std::chrono::milliseconds(100)))
+  if (before && std::ranges::equal(*now, *before, same))
     return;
   before = now;
-  said = time;
   const auto stick = [&](int i) { return picojson::value(picojson::array{Json((*now)[i]), Json((*now)[i + 1])}); };
   Say({{"ev", Json("sticks")}, {"left", stick(0)}, {"right", stick(2)}});
 }

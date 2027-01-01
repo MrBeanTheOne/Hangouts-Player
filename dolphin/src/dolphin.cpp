@@ -310,7 +310,8 @@ void FindPad()
 
 // For our own tests, with PLAYER_TEST_PAD set: a gamepad that SDL makes up, and says what its motor is told. The
 // person's own is left alone then. Set to 2, its left button is pressed for a moment every two seconds. Set to 3, its
-// right stick rests a quarter of the way to the right, and is pushed all the way for a moment every two seconds.
+// right stick rests a quarter of the way to the right, and is pushed all the way for a moment every two seconds. Set
+// to 4, its left stick goes evenly from left to right in half a second, and back.
 void MakeTestPad()
 {
   wchar_t how[8] = {};
@@ -340,6 +341,14 @@ void MakeTestPad()
     pad.Update = [](void*) {
       if (SDL_Joystick* const on = SDL_GetJoystickFromID(id))
         SDL_SetJoystickVirtualAxis(on, SDL_GAMEPAD_AXIS_RIGHTX, SDL_GetTicks() % 2000 < 400 ? 32767 : 8192);
+    };
+  }
+  else if (how[0] == '4')
+  {
+    pad.Update = [](void*) {
+      const int at = static_cast<int>(SDL_GetTicks() % 1000);
+      if (SDL_Joystick* const on = SDL_GetJoystickFromID(id))
+        SDL_SetJoystickVirtualAxis(on, SDL_GAMEPAD_AXIS_LEFTX, static_cast<Sint16>((at < 500 ? at : 1000 - at) * 131 - 32750));
     };
   }
   id = SDL_AttachVirtualJoystick(&pad);

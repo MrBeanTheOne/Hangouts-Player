@@ -500,6 +500,33 @@ def dead_zones(parent):
     p.end()
 
 
+def moving_stick(parent):
+    """The made-up controller's left stick goes evenly, 0.4 % of its way a millisecond. So how far it is from one `sticks` to the next says how much time lay
+    between the two looks at it, whatever this PC does meanwhile."""
+    if WHICH != "dolphin":
+        return
+
+    def look(p):
+        p.until("alive"), p.seen.clear(), p.until("alive"), p.until("alive"), p.until("alive")
+        at = [e["left"][0] for e in p.seen if e["ev"] == "sticks"]
+        gaps = sorted(abs(b - a) / 0.4 for a, b in zip(at, at[1:]))
+        return (round(len(at) / 3), round(gaps[len(gaps) // 2], 1), round(gaps[len(gaps) * 95 // 100], 1), round(gaps[-1], 1)) if len(gaps) > 20 else (round(len(at) / 3), 999, 999, 999)
+    even = lambda found: 80 < found[0] <= 126 and found[2] <= 18
+    env = {"PLAYER_TEST_PAD": "4"}
+    p = Player("pad", "--parent", parent.hwnd, data=DATA + "stick", env=env)
+    p.until("controller", name="Test pad"), p.tell("watch", on=True)
+    found = look(p)
+    check("a moving stick is said evenly", even(found), "so many a second, ms between two: middle, 95 %, longest", found)
+    p.end()
+    p = play(parent, data=DATA + "stick", env=env)
+    p.until("controller", name="Test pad"), p.until("started"), p.tell("watch", on=True)
+    runs = look(p)
+    p.tell("pause"), p.until("paused")
+    found = look(p)
+    check("also while a game is paused, and not at all while it runs", runs[0] == 0 and even(found), runs[0], found)
+    p.end()
+
+
 class Way:
     """What Hangouts carries between a guest and the host: two ports of this PC, one on each side."""
     def __init__(self, lie=None, late=0):
@@ -1019,7 +1046,7 @@ before = registry()
 home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os.path.expanduser("~"), "Documents", "Dolphin Emulator")]
 had = [os.path.exists(h) for h in home]
 ONLY = sys.argv[2:]
-JOBS = ((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (dead_zones, Parent()), (room, Parent()), (shared, None), (lying_host, None), (late_answers, None), (menus, None), (beside, Parent()), (stranger, None), (crashes, Parent()), (crashes_in_the_game, Parent()))
+JOBS = ((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (dead_zones, Parent()), (moving_stick, Parent()), (room, Parent()), (shared, None), (lying_host, None), (late_answers, None), (menus, None), (beside, Parent()), (stranger, None), (crashes, Parent()), (crashes_in_the_game, Parent()))
 LATER = ("shared", "lying_host", "late_answers")  # a wave of their own: a dozen games more at once is too much for a PC that does something else, too
 for later in (False, True):
     together(*[j for j in JOBS if (j[0].__name__ in LATER) == later and (not ONLY or j[0].__name__ in ONLY)])
