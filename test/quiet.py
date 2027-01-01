@@ -1,5 +1,5 @@
 """Checks a player against PLAYER.md with nothing to see or hear: its parent is a window that's never shown, its
-game an endless loop of ours, its sound goes nowhere.   python test/quiet.py [dolphin|stand-in]"""
+game an endless loop of ours, its sound goes nowhere.   python test/quiet.py [dolphin|stand-in] [only these, such as basics shared]"""
 import _winapi, ctypes as C, gc, json, mmap, os, queue, shutil, socket, struct, subprocess, sys, tempfile, threading, time, winreg
 from ctypes import wintypes as W
 
@@ -140,7 +140,7 @@ def check(name, ok, *notes):
 def make_games():
     os.makedirs(os.path.join(GAMES, "deeper"))
     if WHICH == "stand-in":
-        for name in ("loop", "crash", "freeze", "broken", "over", "slow", "deeper/wide"):
+        for name in ("loop", "crash", "freeze", "broken", "over", "slow", "gone", "apart", "deeper/wide"):
             open(os.path.join(GAMES, name + ".standin"), "w").close()
         return
     # One instruction that branches to itself, at 0x80003100. Header as in Dolphin's DolReader.h.
@@ -495,6 +495,99 @@ def dead_zones(parent):
     p.end()
 
 
+class Way:
+    """What Hangouts carries between a guest and the host: two ports of this PC, one on each side."""
+    def __init__(self):
+        self.guest, self.host = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
+        [s.bind(("127.0.0.1", 0)) for s in (self.guest, self.host)]
+        self.to_host, self.to_guest = None, None
+        for one, other, name in ((self.guest, self.host, "to_host"), (self.host, self.guest, "to_guest")):
+            threading.Thread(target=self.carry, args=(one, other, name), daemon=True).start()
+
+    def ports(self):
+        return self.guest.getsockname()[1], self.host.getsockname()[1]
+
+    def carry(self, one, other, name):
+        while True:
+            try:
+                data, at = one.recvfrom(2048)
+                if name == "to_host":
+                    self.to_guest = at
+                if getattr(self, name):
+                    other.sendto(data, getattr(self, name))
+            except ConnectionResetError:
+                continue  # Windows' word for: nobody was there
+            except OSError:
+                return
+
+
+def shared(_):
+    """A game with one picture for all, with three players on this PC."""
+    env, seats = {"PLAYER_TEST_SHARED": "1 4 60"}, [1, 2, 4]
+    net = lambda p, what=None: [{k: v for k, v in e.items() if k != "ev"} for e in p.seen if e["ev"] == "net" and what in (None, e["is"])]
+    if WHICH == "stand-in":
+        for name, want in (("gone", ["waits", "gone"]), ("apart", ["apart"])):
+            p = Player("play", "--shared", "--parent", Parent().hwnd, "--game", LOOP.replace("loop", name), data=DATA + "s" + name)
+            p.tell("net", seat=2, host=1, seats=seats, ports=[5000]), p.until("ended")
+            check(f"a made-up game where it's {name}", [e["is"] for e in net(p)] == ["in"] * 3 + ["delay"] + want and p.p.wait(5) == 0, net(p))
+        return
+
+    def start(seat, host, ports, them=seats, game=SHOWS, env=env):
+        p = Player("play", "--shared", "--parent", Parent().hwnd, "--game", game, data=f"{DATA}s{seat}", env=env)
+        p.tell("net", seat=seat, host=host, seats=them, ports=ports)
+        return p
+    p = start(1, 1, [5000, 5001], env={})
+    check("a game that isn't known to run in step isn't started", p.until("error")["code"] == "cant_play_together" and p.p.wait(10) == 1)
+    ways = {2: Way(), 4: Way()}
+    host = Player("play", "--shared", "--parent", Parent().hwnd, "--game", SHOWS, data=DATA + "s1", env=env)
+    for wrong in ({"seats": [1]}, {"seats": [2, 1, 4]}, {"seats": [1, 2, 99]}, {"host": 3}, {"ports": [5000]}, {"ports": "x"}):
+        host.tell("net", **{"seat": 1, "host": 1, "seats": seats, "ports": [5000, 5001], **wrong})
+    time.sleep(0.5)
+    check("what makes no sense as a room is none", not net(host) and host.p.poll() is None)
+    host.tell("net", seat=1, host=1, seats=seats, ports=[ways[s].ports()[1] for s in (2, 4)])
+    port = host.until("net", **{"is": "open"})["port"]
+    for w in ways.values():
+        w.to_host = ("127.0.0.1", port)
+    # somebody on this PC who doesn't come through Hangouts, and one who says another seat than its way's
+    stranger, liar = start(2, 1, [port]), start(4, 1, [ways[2].ports()[0]])
+    time.sleep(4)
+    try:
+        host.until("net", secs=0.5, **{"is": "?"})  # takes in what it has said
+    except AssertionError:
+        pass
+    check("nobody gets in but through Hangouts, and only to their own seat", [e["seats"] for e in net(host, "in")] == [[1]], net(host))
+    for p in (stranger, liar):
+        p.end()
+    guests = {s: start(s, 1, [ways[s].ports()[0]]) for s in (2, 4)}
+    everybody = [host, *guests.values()]
+    for p in everybody:
+        p.until("started")
+    check("it starts once all are there, and says who is", all(net(p, "in")[-1]["seats"] == seats for p in everybody), [net(p, "in") for p in everybody])
+    check("a button's delay is the same for all", len({net(p, "delay")[-1]["ms"] for p in everybody}) == 1 and net(host, "delay")[-1]["ms"] >= 17, [net(p, "delay") for p in everybody])
+    host.tell("pause"), guests[2].tell("save", slot=1), guests[2].tell("load", slot=1)
+    for p in everybody:
+        p.seen.clear(), [p.until("alive") for _ in range(4)]
+    check("nobody can pause or load it", all(not [e for e in p.seen if e["ev"] in ("paused", "saved", "loaded")] and p.seen[-1].get("speed", 0) > 90 for p in everybody), [p.seen[-1] for p in everybody])
+    t = time.time()
+    guests[4].p.kill()
+    for p in (host, guests[2]):
+        p.until("ended")
+    check("one is gone: the others hear who, and end", all(net(p, "gone") == [{"is": "gone", "seat": 4}] and p.p.wait(5) == 0 for p in (host, guests[2])), f"{time.time() - t:.1f} s", [net(p) for p in (host, guests[2])])
+    # once more with two: one goes in order
+    way = Way()
+    host = start(3, 3, [way.ports()[1]], [2, 3])
+    way.to_host = ("127.0.0.1", host.until("net", **{"is": "open"})["port"])
+    guest = start(2, 3, [way.ports()[0]], [2, 3])
+    host.until("started"), guest.until("started"), guest.until("alive")
+    t = time.time()
+    left = guest.end()
+    host.until("ended")
+    check("who leaves in order ends it for the other one, and nobody is out of step", left == 0 == host.p.wait(5) and not net(host, "apart") + net(guest, "apart"), f"{time.time() - t:.1f} s", net(host))
+    host = start(1, 1, [5000], [1, 2])
+    host.until("net", **{"is": "open"})
+    check("who doesn't want to wait any more can go", host.end() == 0)
+
+
 def lists(_):
     p = Player("list", "--games", GAMES, data=DATA + "4")
     if WHICH == "dolphin":
@@ -505,7 +598,7 @@ def lists(_):
         check("reads the games with hardly any rights", rights(p.p.pid) == 0x1000 and p.q.empty(), rights(p.p.pid))
     done = p.until("done", 60)
     games = [e for e in p.seen if e["ev"] == "game"]
-    want = (0, 15) if WHICH == "dolphin" else (7, 0)
+    want = (0, 15) if WHICH == "dolphin" else (9, 0)
     check("lists a folder of rubbish" if WHICH == "dolphin" else "lists its games", (done["games"], done["skipped"]) == want and p.p.wait(5) == 0 and len(games) == want[0],
           done, f"{(time.time() - p.t0) * 1000:.0f} ms")
     if WHICH == "dolphin":  # a GameCube disc with nothing on it, not even a name
@@ -833,12 +926,14 @@ make_games()
 before = registry()
 home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os.path.expanduser("~"), "Documents", "Dolphin Emulator")]
 had = [os.path.exists(h) for h in home]
-together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (dead_zones, Parent()), (room, Parent()), (menus, None), (beside, Parent()), (stranger, None), (crashes, Parent()), (crashes_in_the_game, Parent()))
-if WHICH == "stand-in":
+ONLY = sys.argv[2:]
+JOBS = ((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (dead_zones, Parent()), (room, Parent()), (shared, None), (menus, None), (beside, Parent()), (stranger, None), (crashes, Parent()), (crashes_in_the_game, Parent()))
+together(*[j for j in JOBS if not ONLY or j[0].__name__ in ONLY])
+if WHICH == "stand-in" and not ONLY:
     together((stand_in, Parent()))
-together(*[(lane, n) for n in range(4)])
+ONLY or together(*[(lane, n) for n in range(4)])
 left = [p for p in Player.pids if psutil.pid_exists(p) and "hangouts-player" in psutil.Process(p).name()]
-check("20 starts and stops", len(times) == 20 and not left and not bad, bad, left, f"{min(times or [0]) * 1000:.0f} to {max(times or [0]) * 1000:.0f} ms, four at a time")
+check("20 starts and stops", len(times) == (0 if ONLY else 20) and not left and not bad, bad, left, f"{min(times or [0]) * 1000:.0f} to {max(times or [0]) * 1000:.0f} ms, four at a time")
 check("the registry as before", registry() == before)
 check("no Dolphin folder made elsewhere", [os.path.exists(h) for h in home] == had)
 gc.collect()

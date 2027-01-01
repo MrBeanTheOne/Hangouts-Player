@@ -18,6 +18,7 @@ Arguments go to the program as they are, never through a shell. Paths may hold a
 - `--data`: the player's own folder: its settings, its saves, whatever it keeps. It makes the folder if it's missing, and writes nowhere else: no registry, no folder of the same emulator the person may have. All three get the same one, also at the same time: `list` beside `pad`, and beside `play`. An emulator that can't share its folder gets one for each below it.
 - `--output <device>` (for `play`, may be left out): where the game sounds from the start, as in the command `output`.
 - `--room` (for `play`, may be left out): a game with others, below. The player waits for the command `room` before it starts the game.
+- `--shared` (for `play`, may be left out): a game with one picture for all, below. The player waits for the command `net` before it starts the game. Not together with `--room`.
 - `--silent` (tests): opens no sound device.
 
 One process is one game. It ends with the game.
@@ -46,6 +47,7 @@ One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin
 | `{"ev":"saved","slot":1,"ok":true}`, `{"ev":"loaded","slot":1,"ok":true}` | After `save` and `load`. Not `ok`: the slot is empty or damaged, and the game goes on where it was |
 | `{"ev":"focus","on":true}` | The game has the keyboard, or has lost it |
 | `{"ev":"room","at":"menus"}` | In a room: how far the game is on its way to the others, each time that changes. Below |
+| `{"ev":"net","is":"waits","seat":2}` | In a game with one picture for all: how it stands with the others, each time that changes. Below |
 | `{"ev":"key","key":"escape"}` | One of Hangouts' keys was pressed while the game had the keyboard: `escape`, `f11`. Or `menu`: the controller's left small button (View, Create, minus), at any time |
 | `{"ev":"note","text":"..."}` | Something the emulator would have shown in a message box. For the log |
 | `{"ev":"error","code":"cant_open","text":"..."}` | It can't go on, and ends. Hangouts has its own words for each code; `text` is for the log |
@@ -59,7 +61,7 @@ One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin
 - `lends`: its picture can be shared on its own, below
 - `rooms`: playing with others over the network, below
 
-**Error codes:** `arguments`, `no_window`, `data_folder`, `cant_open` (no game, a broken one, or not one of its own), `cant_start`. With `--room` also `no_room` (the command never came) and `cant_play_together` (not this game, or not this release of it).
+**Error codes:** `arguments`, `no_window`, `data_folder`, `cant_open` (no game, a broken one, or not one of its own), `cant_start`. With `--room` also `no_room` (the command never came) and `cant_play_together` (not this game, or not this release of it). With `--shared` also `no_net` (the command never came, or its port is taken), `cant_play_together`, and `not_all_came` (not everybody's game ran within 30 s; the last `in` says who was there).
 
 **Exit codes:** 0 after `ended`, 1 after `error`, 3 when it had to cut itself off. Anything else, and any end without `ended` or `error`, is a crash.
 
@@ -80,6 +82,7 @@ At any time, also before `started`:
 | `{"cmd":"set","id":"sharpness","to":"2x"}` | One of the settings in `options`, for all games from now on. Answered by `options` |
 | `{"cmd":"options_reset"}` | The picture's settings as they came. The controller's stay as they are |
 | `{"cmd":"room","port":50312,"secret":"9f86d0...","address":"7f012c02","name":"Ann"}` | Where Hangouts' end of the network is, and what the others' games call this player, below. Once, within 30 s of the start, and only with `--room` |
+| `{"cmd":"net","seat":2,"host":1,"seats":[1,2,4],"ports":[50320]}` | Who plays, and where Hangouts' end of the way to them is, below. Once, within 30 s of the start, and only with `--shared` |
 | `{"cmd":"join"}` | In a room: through the game's menus to the others, once more. At `home` and `by_hand`; anywhere else it does nothing |
 | `{"cmd":"stop"}` | End the game properly |
 
@@ -163,6 +166,34 @@ For consoles whose games play over the network. **The console reaches Hangouts a
 
 **`name`:** ten letters of it show at most, and what the game has no letter for becomes `?`.
 
+## A game with one picture for all
+For games that several people play in front of one screen. **Every PC runs the whole game, on everybody's buttons, in step:** so all see the same. Nobody's picture goes over the network, only buttons, and before the start the host's saves for this game.
+
+**Which games,** says a file in the folder `shared` beside the player's program, `shared\<id>r<revision>`. Its first line has three numbers: one that goes up when two versions can't play this game together (a new release of the emulator always is one, and so is any change to what a game computes with), the most people, and how often in a second the game asks for the buttons. Such a game is never in `rooms`, too: that folder means a game's own online mode.
+
+`net` says four things: this PC's own `seat`, the seat of the `host`, all the `seats` in the game, and `ports` on 127.0.0.1:
+- **at the host:** for each of the others, in the order of `seats`, the port that their packets come from. The player says with `open` which port it listens on, on 127.0.0.1 only, and hears nobody but these.
+- **at a guest:** one, the way to the host.
+
+**The controllers go by the seats:** the lowest seat has the first one, and so on. Everybody plays with the first controller or the keyboard of their own PC.
+
+| `is` | with | |
+|---|---|---|
+| `open` | `port` | Only at the host, first of all: where the others' packets go |
+| `in` | `seats` | Who is there so far, this PC too. Once everybody is, the game starts, and `started` comes as always |
+| `delay` | `ms` | How much later than pressed a button counts, for everybody alike. The host sets it by the slowest way, and again while they play |
+| `slow` | `seat` | For three seconds the game has had to wait for this one again and again, so it's slow for everybody |
+| `even` | | Not any more, for five seconds |
+| `waits` | `seat` | The picture stands still: nothing has come from this one for 1.5 s. After 15 s it ends by itself |
+| `plays` | | It goes on |
+| `gone` | `seat` | They've left, or can't be reached. The game ends. At a guest it's the host when nothing comes at all, as everything comes through there |
+| `apart` | | Everybody's games aren't the same any more, and that can't be mended. The game ends |
+
+- **After `gone` and `apart`** the player ends as after `stop`, with exit code 0. Hangouts tells everybody through its server, so that nobody has to wait for the line to fall silent.
+- **The saves are the host's.** A guest plays with a copy that goes when the game ends; their own are neither read nor written.
+- **No pausing, no saved moments:** `pause`, `save` and `load` do nothing. The picture's settings are everybody's own.
+- **Any packet of ENet's is 1180 bytes at most,** so that it fits into the relay's.
+
 ## The keyboard
 - **The game hears the keyboard only while it has it** (`focus`), so a key pressed in Hangouts never plays. It hears the controller while Hangouts' window is in front.
 - A click on the picture gives the game the keyboard. A click elsewhere doesn't take it back by itself: Hangouts says `blur`.
@@ -184,7 +215,7 @@ For consoles whose games play over the network. **The console reaches Hangouts a
 |---|---|
 | `hello` | within 15 s of the start (the first start of a new program can be slow: virus scanners) |
 | Silence after the first `alive` | 5 s without any line: it's hung. Hangouts ends the process |
-| `room`, with `--room` | within 30 s of the start |
+| `room`, with `--room`; `net`, with `--shared` | within 30 s of the start |
 | After `stop` | the player cuts itself off after 10 s, with an exit code from 3 up that says where it hung (`shell.h`, `Step`); Hangouts ends it after 12 s |
 
 A player never makes Hangouts wait, and never waits for Hangouts' window either: when Hangouts quits, it may be waiting for the player to end. And its window has a thread of its own that does nothing but answer Windows: a child window shares its keyboard and mouse queue with the parent, so a blocked thread there would block Hangouts.

@@ -39,6 +39,16 @@ struct Room
   std::string name;  // the person's, as Hangouts has it
 };
 
+// A game with one picture for all: who plays, by their seats in Hangouts' room, from the lowest up, and where Hangouts' end of
+// the way to them is. At the host a port for each of the others, in the same order, else one, to the host.
+struct Others
+{
+  int seat = 0;
+  int host = 0;
+  std::vector<int> seats;
+  std::vector<int> ports;
+};
+
 // Who it is, for `hello`.
 const char* Name();
 std::string Version();
@@ -54,8 +64,9 @@ bool List(const Options& options, const std::string& folder);
 
 // Its folder, its settings, the controllers. False: it has said why (Shell::Fail).
 bool Open(const Options& options, HWND window);
-// `room`: null for a game alone.
-bool Boot(const std::string& game, const Room* room);
+// `room` and `others`: null for a game alone, and never both. With others it only comes back once they're all there. True also if
+// it was asked to end meanwhile.
+bool Boot(const std::string& game, const Room* room, const Others* others);
 State Now();
 // In %, while it runs.
 double Speed();

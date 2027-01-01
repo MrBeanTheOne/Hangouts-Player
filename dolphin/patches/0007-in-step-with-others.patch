@@ -1,0 +1,242 @@
+diff --git a/Source/Core/Common/ENet.cpp b/Source/Core/Common/ENet.cpp
+index 055b798..845c612 100644
+--- a/Source/Core/Common/ENet.cpp
++++ b/Source/Core/Common/ENet.cpp
+@@ -3,11 +3,23 @@
+ 
+ #include "Common/ENet.h"
+ 
++#include <algorithm>
++#include <atomic>
++
+ #include "Common/CommonTypes.h"
+ #include "Common/Logging/Log.h"
+ 
+ namespace Common::ENet
+ {
++static std::vector<u16> s_ports;  // written once, before the flag
++static std::atomic<bool> s_only_ports = false;
++
++void HearOnly(std::vector<u16> ports)
++{
++  s_ports = std::move(ports);
++  s_only_ports = true;
++}
++
+ void WakeupThread(ENetHost* host)
+ {
+   // Send ourselves a spurious message.  This is hackier than it should be.
+@@ -28,8 +40,9 @@ void WakeupThread(ENetHost* host)
+ 
+ int ENET_CALLBACK InterceptCallback(ENetHost* host, ENetEvent* event)
+ {
++  const bool stranger = s_only_ports && !std::ranges::contains(s_ports, host->receivedAddress.port);
+   // wakeup packet received
+-  if (host->receivedDataLength == 1 && host->receivedData[0] == 0)
++  if (stranger || (host->receivedDataLength == 1 && host->receivedData[0] == 0))
+   {
+     event->type = static_cast<ENetEventType>(SKIPPABLE_EVENT);
+     return 1;
+diff --git a/Source/Core/Common/ENet.h b/Source/Core/Common/ENet.h
+index 3741be1..f2e715d 100644
+--- a/Source/Core/Common/ENet.h
++++ b/Source/Core/Common/ENet.h
+@@ -5,6 +5,7 @@
+ 
+ #include <memory>
+ #include <span>
++#include <vector>
+ 
+ #include <enet/enet.h>
+ 
+@@ -20,6 +21,8 @@ using ENetHostPtr = std::unique_ptr<ENetHost, ENetHostDeleter>;
+ 
+ void WakeupThread(ENetHost* host);
+ int ENET_CALLBACK InterceptCallback(ENetHost* host, ENetEvent* event);
++// From now on packets from other ports are dropped before anything reads them, in the whole program. Once.
++void HearOnly(std::vector<u16> ports);
+ bool SendPacket(ENetPeer* socket, std::span<const u8> packet, u8 channel_id);
+ 
+ // used for traversal packets and wake-up packets
+diff --git a/Source/Core/Core/NetPlayClient.cpp b/Source/Core/Core/NetPlayClient.cpp
+index 229fb4e..e248535 100644
+--- a/Source/Core/Core/NetPlayClient.cpp
++++ b/Source/Core/Core/NetPlayClient.cpp
+@@ -158,7 +158,7 @@ NetPlayClient::NetPlayClient(const std::string& address, const u16 port, NetPlay
+     enet_peer_timeout(m_server, 0, PEER_TIMEOUT.count(), PEER_TIMEOUT.count());
+ 
+     ENetEvent netEvent;
+-    int net = enet_host_service(m_client, &netEvent, 5000);
++    int net = enet_host_service(m_client, &netEvent, 1500);  // (whoever asked tries again)
+     if (net > 0 && netEvent.type == ENET_EVENT_TYPE_CONNECT)
+     {
+       if (Connect())
+@@ -268,6 +268,7 @@ bool NetPlayClient::Connect()
+ 
+   ConnectionError error{};
+   rpac >> error;
++  m_why_not = error;
+ 
+   // got error message
+   if (error != ConnectionError::NoError)
+@@ -1729,6 +1730,18 @@ std::vector<const Player*> NetPlayClient::GetPlayers()
+   return players;
+ }
+ 
++std::vector<Player> NetPlayClient::CopyPlayers()
++{
++  std::lock_guard lkp(m_crit.players);
++  const auto players = std::views::values(m_players);
++  return {players.begin(), players.end()};
++}
++
++u32 NetPlayClient::SilentMs() const
++{
++  return enet_time_get() - m_server->lastReceiveTime;
++}
++
+ const NetSettings& NetPlayClient::GetNetSettings() const
+ {
+   return m_net_settings;
+@@ -2101,14 +2114,23 @@ bool NetPlayClient::GetNetPads(const int pad_nb, const bool batching, GCPadStatu
+ 
+   // Now, we either use the data pushed earlier, or wait for the
+   // other clients to send it to us
+-  while (m_pad_buffer[pad_nb].Size() == 0)
++  if (m_pad_buffer[pad_nb].Size() == 0)
+   {
+-    if (!m_is_running.IsSet())
++    const auto since = std::chrono::steady_clock::now();
++    const auto waited = [&since] { return std::chrono::steady_clock::now() - since; };
++    while (m_pad_buffer[pad_nb].Size() == 0)
+     {
+-      return false;
+-    }
++      if (!m_is_running.IsSet())
++      {
++        m_waits_for = -1;
++        return false;
++      }
+ 
+-    m_gc_pad_event.Wait();
++      if (!m_gc_pad_event.WaitFor(std::chrono::milliseconds(300)) && waited() > std::chrono::milliseconds(1500))
++        m_waits_for = pad_nb;
++    }
++    m_waits_for = -1;
++    m_waited_ms[pad_nb] += static_cast<u32>(std::chrono::duration_cast<std::chrono::milliseconds>(waited()).count());
+   }
+ 
+   m_pad_buffer[pad_nb].Pop(*pad_status);
+diff --git a/Source/Core/Core/NetPlayClient.h b/Source/Core/Core/NetPlayClient.h
+index b0fa0dc..50e334b 100644
+--- a/Source/Core/Core/NetPlayClient.h
++++ b/Source/Core/Core/NetPlayClient.h
+@@ -113,6 +113,16 @@ public:
+   ~NetPlayClient() override;
+ 
+   std::vector<const Player*> GetPlayers();
++  std::vector<Player> CopyPlayers();
++
++  // Why the host didn't let us in.
++  ConnectionError WhyNot() const { return m_why_not; }
++  // The controller whose buttons the game has been waiting for since 1.5 s, or -1.
++  int WaitsFor() const { return m_waits_for; }
++  // How long the game has waited for that controller since this was asked last.
++  u32 TakeWaitedMs(int pad) { return m_waited_ms[pad].exchange(0); }
++  // How long ago anything came from the host.
++  u32 SilentMs() const;
+   const NetSettings& GetNetSettings() const;
+ 
+   // Called from the GUI thread.
+@@ -320,6 +330,9 @@ private:
+   std::thread m_game_digest_thread;
+   bool m_should_compute_game_digest = false;
+   Common::Event m_gc_pad_event;
++  ConnectionError m_why_not = ConnectionError::NoError;
++  std::atomic<int> m_waits_for = -1;
++  std::array<std::atomic<u32>, 4> m_waited_ms{};
+   Common::Event m_wii_pad_event;
+   Common::Event m_first_pad_status_received_event;
+   Common::Event m_wait_on_input_event;
+diff --git a/Source/Core/Core/NetPlayCommon.h b/Source/Core/Core/NetPlayCommon.h
+index c6e1449..49e7c53 100644
+--- a/Source/Core/Core/NetPlayCommon.h
++++ b/Source/Core/Core/NetPlayCommon.h
+@@ -17,7 +17,7 @@ namespace NetPlay
+ using namespace std::chrono_literals;
+ // An arbitrary amount of time of no acknowledgement of sent packets before netplay decides a
+ // connection is disconnected
+-constexpr std::chrono::milliseconds PEER_TIMEOUT = 30s;
++constexpr std::chrono::milliseconds PEER_TIMEOUT = 8s;
+ 
+ std::string GetExternalIPAddress();
+ 
+diff --git a/Source/Core/Core/NetPlayProto.h b/Source/Core/Core/NetPlayProto.h
+index 7b35360..3d23a75 100644
+--- a/Source/Core/Core/NetPlayProto.h
++++ b/Source/Core/Core/NetPlayProto.h
+@@ -250,7 +250,8 @@ enum class SyncCodeID : u8
+ constexpr u32 MAX_NAME_LENGTH = 30;
+ constexpr u32 MAX_TARGET_PAD_BUFFER_SIZE = 99;
+ constexpr size_t CHUNKED_DATA_UNIT_SIZE = 16384;
+-constexpr u32 MAX_ENET_MTU = 1392;  // see https://github.com/lsalzman/enet/issues/132
++// Hangouts' relay carries 1200 bytes, and its own end puts a few of them in front.
++constexpr u32 MAX_ENET_MTU = 1180;
+ 
+ enum : u8
+ {
+diff --git a/Source/Core/Core/NetPlayServer.cpp b/Source/Core/Core/NetPlayServer.cpp
+index 518f3c4..7d7f5b9 100644
+--- a/Source/Core/Core/NetPlayServer.cpp
++++ b/Source/Core/Core/NetPlayServer.cpp
+@@ -152,11 +152,12 @@ NetPlayServer::NetPlayServer(const u16 port, const bool forward_port, NetPlayUI*
+   else
+   {
+     ENetAddress serverAddr;
+-    serverAddr.host = ENET_HOST_ANY;
++    serverAddr.host = 0x0100007f;  // this PC only: Hangouts brings the others' packets
+     serverAddr.port = port;
+     m_server = enet_host_create(&serverAddr, 10, CHANNEL_COUNT, 0, 0);
+     if (m_server != nullptr)
+     {
++      enet_socket_get_address(m_server->socket, &m_server->address);  // (port 0 is any free one)
+       m_server->mtu = std::min(m_server->mtu, NetPlay::MAX_ENET_MTU);
+       m_server->intercept = Common::ENet::InterceptCallback;
+     }
+@@ -2328,6 +2329,15 @@ void NetPlayServer::SendResponseToAllPlayers(const MessageID message_id, Data&&.
+   SendToClients(response);
+ }
+ 
++std::vector<NetPlayServer::Person> NetPlayServer::GetPeople()
++{
++  std::lock_guard lkp(m_crit.players);
++  std::vector<Person> people;
++  for (const Client& client : std::views::values(m_players))
++    people.push_back({client.pid, client.socket->address.port, client.ping, client.name});
++  return people;
++}
++
+ u16 NetPlayServer::GetPort() const
+ {
+   return m_server->address.port;
+diff --git a/Source/Core/Core/NetPlayServer.h b/Source/Core/Core/NetPlayServer.h
+index 9db94f8..74cda53 100644
+--- a/Source/Core/Core/NetPlayServer.h
++++ b/Source/Core/Core/NetPlayServer.h
+@@ -67,6 +67,16 @@ public:
+ 
+   u16 GetPort() const;
+ 
++  // Everybody who is in, and the port their packets come from.
++  struct Person
++  {
++    PlayerId pid{};
++    u16 port = 0;
++    u32 ping = 0;
++    std::string name;
++  };
++  std::vector<Person> GetPeople();
++
+   std::unordered_set<std::string> GetInterfaceSet() const;
+   std::string GetInterfaceHost(const std::string& inter) const;
+ 

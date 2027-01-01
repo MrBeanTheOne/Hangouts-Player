@@ -47,6 +47,8 @@ Clock::time_point s_booted;
 double s_seconds = 0;  // of play, without the pauses
 double s_joined = 0;   // when it set out for the others
 bool s_room = false, s_again = false;
+std::optional<Engine::Others> s_others;
+size_t s_told = 0;  // how much of a shared game's course is said
 std::string s_at;
 Clock::time_point s_last;
 Shell::Option s_sharpness = {"sharpness", {"1x", "2x"}, "1x"};
@@ -57,6 +59,15 @@ Shell::Option s_right = {"right_dead_zone", s_left.choices, "off"};
 ComPtr<ID3D11Device> s_device;
 ComPtr<ID3D11DeviceContext> s_context;
 ComPtr<IDXGISwapChain> s_chain;
+
+// How it stands with the others, as PLAYER.md has it.
+void SayNet(const char* is, const char* key = nullptr, picojson::value value = {})
+{
+  picojson::object event = {{"ev", Json("net")}, {"is", Json(is)}};
+  if (key)
+    event[key] = std::move(value);
+  Shell::Say(std::move(event));
+}
 
 bool Is(const char* what)
 {
@@ -201,10 +212,12 @@ void Join()
   if (s_at == "home" || s_at == "by_hand")
     s_joined = s_seconds, s_again = true;
 }
-bool Boot(const std::string& game, const Room* room)
+bool Boot(const std::string& game, const Room* room, const Others* others)
 {
   s_game = game;
   s_room = room;
+  if (others)
+    s_others = *others;
   if (Is("broken") || !std::filesystem::exists(reinterpret_cast<const char8_t*>(game.c_str())))
     return Shell::Fail("cant_open", "broken on purpose, or not there");
   DXGI_SWAP_CHAIN_DESC desc = {};
@@ -221,6 +234,18 @@ bool Boot(const std::string& game, const Room* room)
     return Shell::Fail("cant_start", "no Direct3D 11");
   }
   Shell::Say({{"ev", Json("shape")}, {"w", Json(Is("wide") ? 854 : 640)}, {"h", Json(480)}});
+  if (s_others)
+  {
+    // the others are made up: nothing goes over `ports`
+    picojson::array in;
+    if (s_others->seat == s_others->host)
+      SayNet("open", "port", Json(50000));
+    for (const int seat : s_others->seats)
+      in.push_back(Json(seat)), SayNet("in", "seats", picojson::value(in));
+    SayNet("delay", "ms", Json(67));
+    if (Is("alone"))
+      return Shell::Fail("not_all_came", "");
+  }
   s_booted = s_last = Clock::now();
   return true;
 }
@@ -257,6 +282,28 @@ void Poll()
         at = Is("home") ? "home" : "by_hand";
       if (std::exchange(s_at, at) != at)
         Shell::Say({{"ev", Json("room")}, {"at", Json(at)}});
+    }
+    if (s_others)
+    {
+      // what happens goes by the game's name: one of the others is slow, stands still, goes, or it runs apart
+      const int other = s_others->seats[s_others->seats.front() == s_others->seat];
+      const struct
+      {
+        const char* name;
+        double from;
+        const char* is;
+        bool who, over;
+      } course[] = {{"slow", 3, "slow", true, false}, {"slow", 8, "even", false, false}, {"waits", 3, "waits", true, false}, {"waits", 8, "plays", false, false},
+                    {"gone", 3, "waits", true, false}, {"gone", 6, "gone", true, true}, {"apart", 3, "apart", false, true}};
+      for (; s_told < std::size(course) && (!Is(course[s_told].name) || s_seconds > course[s_told].from); ++s_told)
+      {
+        const auto& now = course[s_told];
+        if (!Is(now.name))
+          continue;
+        now.who ? SayNet(now.is, "seat", Json(other)) : SayNet(now.is);
+        if (now.over)
+          s_state = State::Ended;
+      }
     }
     if (s_seconds > 3 && Is("crash"))
       TerminateProcess(GetCurrentProcess(), 0xC0000005);

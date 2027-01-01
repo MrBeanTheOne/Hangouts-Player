@@ -9,6 +9,7 @@ Sys\Profiles                                upstream\Data\Sys\Profiles
 Sys\Shaders                                 upstream\Data\Sys\Shaders
 Sys\Wii                                     upstream\Data\Sys\Wii
 rooms                                       rooms\rooms
+shared                                      shared
 LICENSES                                    upstream\LICENSES
 Sys\codehandler.bin                         upstream\Data\Sys\codehandler.bin
 Sys\triforcetdb-en.txt                      upstream\Data\Sys\triforcetdb-en.txt

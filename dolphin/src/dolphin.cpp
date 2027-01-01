@@ -69,6 +69,7 @@
 
 #include "commit.h"
 #include "lend.h"
+#include "together.h"
 #include "shell.h"
 #include "version.h"
 
@@ -1249,9 +1250,19 @@ bool Open(const Options& options, HWND window)
   return true;
 }
 
-bool Boot(const std::string& game, const Room* room)
+bool Begin(std::unique_ptr<BootParameters> boot, const Room* room);
+
+bool Boot(const std::string& game, const Room* room, const Others* others)
 {
-  auto boot = BootParameters::GenerateFromFile(game);
+  if (!others)
+    return Begin(BootParameters::GenerateFromFile(game), room);
+  if (!AloneInItsJob())
+    return Shell::Fail("no_net", "It can't be kept from starting programs");
+  return Together::Begin(game, *others, [](std::unique_ptr<BootParameters> boot) { return Begin(std::move(boot), nullptr); });
+}
+
+bool Begin(std::unique_ptr<BootParameters> boot, const Room* room)
+{
   if (!boot)
     return Shell::Fail("cant_open", "Dolphin doesn't know this file");
   // A coin-op machine, no console: its board has sockets of its own, which our network switch doesn't know.
@@ -1275,7 +1286,7 @@ bool Boot(const std::string& game, const Room* room)
 
 State Now()
 {
-  if (s_ended)
+  if (s_ended || Together::Over())
     return State::Ended;
   switch (Core::GetState(System()))
   {
@@ -1300,6 +1311,7 @@ double Speed()
 void Poll()
 {
   Core::HostDispatchJobs(System());
+  Together::Poll();
   const State now = Now();
   if (!s_ran && now == State::Running)
   {
@@ -1468,7 +1480,8 @@ void Resized()
 
 bool PowerOff()
 {
-  return UICommon::TriggerSTMPowerEvent();
+  Together::Leave();
+  return s_booted && UICommon::TriggerSTMPowerEvent();
 }
 
 void Close()
@@ -1476,6 +1489,7 @@ void Close()
   Shell::At(Shell::Step::Save);
   if (s_saver.joinable())
     s_saver.join();
+  Together::Leave();
   if (s_booted)
   {
     Shell::At(Shell::Step::StopGame);
@@ -1485,6 +1499,7 @@ void Close()
     KeepAwake(false);
   }
   Shell::At(Shell::Step::CloseEmulator);
+  Together::Close();
   s_state_hook.reset();
   s_devices_hook.reset();
   s_present_hook.reset();

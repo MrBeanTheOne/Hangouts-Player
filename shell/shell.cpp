@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <queue>
@@ -36,6 +37,7 @@ using Shell::Say;
 
 constexpr int PROTOCOL = 1;
 constexpr int SLOTS = 3;
+constexpr int SEATS = 12;
 constexpr size_t LINE_MAX_BYTES = 4096;
 
 // A game that hasn't ended this long after it was asked is cut off: first by the emulator, then with
@@ -60,10 +62,12 @@ std::atomic<bool> s_input = true;
 std::atomic<bool> s_keyboard = false;
 std::atomic<bool> s_watching = false;
 bool s_shown = true;  // main's: whether the picture is to be seen, once there is one
+bool s_shared = false;  // main's: a game with one picture for all
 
 std::mutex s_commands_lock;
 std::queue<picojson::object> s_commands;
-std::optional<Engine::Room> s_room;  // under the same lock
+std::optional<Engine::Room> s_room;      // under the same lock, these two
+std::optional<Engine::Others> s_others;
 
 std::atomic<Shell::Step> s_at = Shell::Step::Before;
 
@@ -335,6 +339,37 @@ void HearRoom(const picojson::object& command)
   s_room = room;
 }
 
+// Whole numbers from `least` to `most`, or nothing if anything else is among them.
+std::vector<int> Numbers(const picojson::object& command, const char* key, int least, int most)
+{
+  const auto it = command.find(key);
+  std::vector<int> out;
+  if (it == command.end() || !it->second.is<picojson::array>())
+    return out;
+  for (const auto& value : it->second.get<picojson::array>())
+  {
+    const auto number = Number({{"n", value}}, "n", least, most);
+    if (!number)
+      return {};
+    out.push_back(*number);
+  }
+  return out;
+}
+
+void HearOthers(const picojson::object& command)
+{
+  const auto seat = Number(command, "seat", 1, SEATS), host = Number(command, "host", 1, SEATS);
+  Engine::Others others = {seat.value_or(0), host.value_or(0), Numbers(command, "seats", 1, SEATS), Numbers(command, "ports", 1, 65535)};
+  const auto& seats = others.seats;
+  const auto in = [&seats](int one) { return std::ranges::find(seats, one) != seats.end(); };
+  // from the lowest up, each once
+  const bool right = seats.size() >= 2 && std::ranges::adjacent_find(seats, std::ranges::greater_equal{}) == seats.end();
+  if (!right || !in(others.seat) || !in(others.host) || others.ports.size() != (others.seat == others.host ? seats.size() - 1 : 1))
+    return;
+  std::lock_guard guard(s_commands_lock);
+  s_others = others;
+}
+
 // Handled at once, off main: these must not wait for a boot or a save.
 bool AtOnce(const std::string& name, const picojson::object& command)
 {
@@ -360,6 +395,8 @@ bool AtOnce(const std::string& name, const picojson::object& command)
     AskToStop();
   else if (name == "room")
     HearRoom(command), Shell::Wake();
+  else if (name == "net")
+    HearOthers(command), Shell::Wake();
   else
     return false;
   return true;
@@ -452,6 +489,8 @@ bool Obey(const picojson::object& command, bool started)
   {
     if (!started)
       return false;
+    if (s_shared)
+      return true;  // it's everybody's game
     if (name == "pause" && state == Engine::State::Running)
     {
       Show(false, started);
@@ -493,14 +532,16 @@ void ObeyAll(bool started)
 
 // ---- main ----
 
-std::optional<Engine::Room> WaitForRoom()
+// The command that says who else plays: nothing begins before it. `said`: one of the two under the commands' lock.
+template <typename T>
+std::optional<T> WaitFor(const std::optional<T>& said)
 {
   for (const auto until = Clock::now() + ROOM_IN; !s_stop && Clock::now() < until;)
   {
     {
       std::lock_guard guard(s_commands_lock);
-      if (s_room)
-        return s_room;
+      if (said)
+        return said;
     }
     WaitForSingleObject(s_wake, 100);
   }
@@ -571,7 +612,7 @@ std::string Utf8(const wchar_t* wide)
 struct Arguments
 {
   std::string mode, parent, game, games;
-  bool room = false;
+  bool room = false, shared = false;
   Engine::Options options;
 };
 
@@ -591,9 +632,9 @@ std::optional<Arguments> Read()
       a.options.silent = true;
       continue;
     }
-    if (name == "--room")
+    if (name == "--room" || name == "--shared")
     {
-      a.room = true;
+      (name == "--room" ? a.room : a.shared) = true;
       continue;
     }
     if (++i == count)
@@ -620,7 +661,7 @@ std::optional<Arguments> Read()
                      a.mode == "pad"  ? !a.parent.empty() :
                                         a.mode == "list" && !a.games.empty();
   // Without a folder of its own an emulator would take the person's.
-  if (!right || a.options.data.empty())
+  if (!right || a.options.data.empty() || (a.room && a.shared))
     return std::nullopt;
   return a;
 }
@@ -647,10 +688,14 @@ int Play(const Arguments& arguments)
   if (Engine::Open(arguments.options, s_window))
   {
     const bool with_game = arguments.mode == "play";
-    const auto room = with_game && arguments.room ? WaitForRoom() : std::nullopt;
+    const auto room = with_game && arguments.room ? WaitFor(s_room) : std::nullopt;
+    const auto others = with_game && arguments.shared ? WaitFor(s_others) : std::nullopt;
+    s_shared = others.has_value();
     if (with_game && arguments.room && !room)
       ok = s_stop || Shell::Fail("no_room", "nobody said which room");  // (asked to end before it began: that's fine)
-    else if (ok = !with_game || Engine::Boot(arguments.game, room ? &*room : nullptr); ok)
+    else if (with_game && arguments.shared && !others)
+      ok = s_stop || Shell::Fail("no_net", "nobody said who plays");
+    else if (ok = !with_game || Engine::Boot(arguments.game, room ? &*room : nullptr, others ? &*others : nullptr); ok)
       MainLoop(with_game);
     Engine::Close();
   }
