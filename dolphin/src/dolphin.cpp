@@ -41,6 +41,8 @@
 #include "Core/HW/Wiimote.h"
 #include "Core/Host.h"
 #include "Core/IOS/Network/Room.h"
+#include "Core/PowerPC/JitCommon/JitBase.h"
+#include "Core/PowerPC/JitInterface.h"
 #include "Core/State.h"
 #include "Core/System.h"
 #include "Core/TitleDatabase.h"
@@ -1281,6 +1283,12 @@ void Poll()
       s_picture_hook = GetVideoEvents().picture_event.Register([](const AbstractTexture& t, const MathUtil::Rectangle<int>& r) {
         Lend::Picture(static_cast<const DX11::DXTexture&>(t).GetD3DTexture(), {r.left, r.top, r.right, r.bottom});
       });
+    }
+    // (the last bytes of Dolphin's code are the end of its fixed routines' constants, which fill up from the front)
+    if (Config::Get(Config::MAIN_CPU_CORE) == PowerPC::CPUCore::JIT64 &&
+        !Shell::MadeCode(static_cast<JitBase*>(System().GetJitInterface().GetCore())->GetAsmRoutines()->enter_code))
+    {
+      Shell::SayText("note", "a crash in the game's own code won't be heard");
     }
   }
   if (s_ran && (now == State::Running || now == State::Paused))

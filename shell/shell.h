@@ -32,6 +32,9 @@ enum class Step
   CloseEmulator,
 };
 void At(Step step);
+// An emulator that makes code at run time says where, once it's there: any address in it. Without that, a crash under it
+// is one without a word (`crashed`), and it's the thread the game runs on.
+bool MadeCode(const void* in_it);
 
 // Whether it's asked to end: a long `list` looks at this.
 bool Stopping();

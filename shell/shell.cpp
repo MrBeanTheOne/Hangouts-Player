@@ -12,8 +12,10 @@
 #include <charconv>
 #include <chrono>
 #include <csignal>
+#include <cstddef>
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <optional>
 #include <queue>
@@ -181,6 +183,18 @@ void Aborted(int)
   CONTEXT here;
   RtlCaptureContext(&here);
   SayCrash(static_cast<DWORD>(STATUS_FATAL_APP_EXIT), here);
+}
+
+// What got through to code that's made at run time: nobody further in has caught it, and Windows would end the process now
+// without asking `Crashed` or anybody else, as it finds no way out through such code.
+EXCEPTION_DISPOSITION CrashedInMadeCode(EXCEPTION_RECORD* what, void*, CONTEXT* here, void*)
+{
+  SayCrash(what->ExceptionCode, *here);
+  // as for any other thread: Windows' own report first
+  EXCEPTION_POINTERS both{what, here};
+  if (UnhandledExceptionFilter(&both) == EXCEPTION_EXECUTE_HANDLER)
+    TerminateProcess(GetCurrentProcess(), what->ExceptionCode);
+  return ExceptionContinueSearch;
 }
 
 void AskToStop()
@@ -683,6 +697,43 @@ bool Fail(const char* code, const std::string& text)
 void Wake()
 {
   SetEvent(s_wake);
+}
+
+bool MadeCode(const void* in_it)
+{
+  MEMORY_BASIC_INFORMATION part;
+  if (!VirtualQuery(in_it, &part, sizeof(part)))
+    return false;
+  const void* const all = part.AllocationBase;
+  auto* const base = static_cast<BYTE*>(part.AllocationBase);
+  BYTE* end = base;
+  DWORD last = 0;
+  for (; VirtualQuery(end, &part, sizeof(part)) && part.AllocationBase == all; end += part.RegionSize)
+    last = part.Protect;
+
+  // For Windows it's one large function that has nothing on the stack and a handler. What says so counts from `base` in 32
+  // bits, and near it there may be no room at all: so it goes to the very end of the code itself, if nothing is there.
+  struct Tail
+  {
+    BYTE unwind[4];  // version and flags, then none of anything
+    DWORD handler;
+    BYTE jump[12];
+  };
+  auto* const tail = reinterpret_cast<Tail*>(end - sizeof(Tail));
+  if (last != PAGE_EXECUTE_READWRITE || std::any_of(end - sizeof(Tail), end, [](BYTE b) { return b != 0; }))
+    return false;
+  const DWORD here = static_cast<DWORD>(end - sizeof(Tail) - base);
+  const auto handler = reinterpret_cast<DWORD64>(&CrashedInMadeCode);
+  tail->unwind[0] = 1 | UNW_FLAG_EHANDLER << 3;
+  tail->handler = here + offsetof(Tail, jump);
+  std::memcpy(tail->jump, "\x48\xB8", 2);  // mov rax, handler
+  std::memcpy(tail->jump + 2, &handler, sizeof(handler));
+  std::memcpy(tail->jump + 10, "\xFF\xE0", 2);  // jmp rax
+  static RUNTIME_FUNCTION function;  // ours, as the emulator's memory goes before the process does
+  function.BeginAddress = 0;
+  function.EndAddress = static_cast<DWORD>(end - base);
+  function.UnwindData = here + offsetof(Tail, unwind);
+  return FlushInstructionCache(GetCurrentProcess(), tail, sizeof(Tail)) && RtlAddFunctionTable(&function, 1, reinterpret_cast<DWORD64>(base));
 }
 
 void At(Step step)

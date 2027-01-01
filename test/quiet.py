@@ -508,20 +508,29 @@ def threads_of_others():
     k.GetModuleHandleW.restype = W.HMODULE
     k.CreateRemoteThread.restype, k.CreateRemoteThread.argtypes = W.HANDLE, [W.HANDLE, C.c_void_p, C.c_size_t, C.c_void_p, C.c_void_p, W.DWORD, C.c_void_p]
     k.K32EnumProcessModules.argtypes = [W.HANDLE, C.c_void_p, W.DWORD, C.c_void_p]
+    k.VirtualAllocEx.restype = C.c_void_p
     return k
 
 
-def crashes(parent):
-    """A thread of ours runs one instruction of the program that reads where nothing is: the player has to name that very place."""
-    k = threads_of_others()
-    k.SetErrorMode(2)  # no report of Windows' for these, and no dump
+READS = b"\x48\x8b\x01\xc3"  # mov rax, [rcx]; ret
+
+
+def code_at(these):
+    """How far into the program these bytes of its code are."""
     exe = open(EXE, "rb").read()
     head = struct.unpack_from("<I", exe, 0x3C)[0]
     count, optional = struct.unpack_from("<H", exe, head + 6)[0], struct.unpack_from("<H", exe, head + 20)[0]
     parts = [struct.unpack_from("<8sIIII", exe, head + 24 + optional + 40 * i) for i in range(count)]
     _, _, rva, size, raw = next(p for p in parts if p[0].startswith(b".text"))
-    reads = rva + exe.index(b"\x48\x8b\x01\xc3", raw, raw + size) - raw  # mov rax, [rcx]; ret
+    return rva + exe.index(these, raw, raw + size) - raw
+
+
+def crashes(parent):
+    """A thread of ours runs one instruction of the program that reads where nothing is: the player has to name that very place."""
+    k = threads_of_others()
+    reads = code_at(READS)
     for kind, args in (("play", ("--parent", parent.hwnd, "--game", LOOP)), ("pad", ("--parent", parent.hwnd)), ("list", ("--games", GAMES))):
+        k.SetErrorMode(2)  # no report of Windows' for these, and no dump (each time: Python sets it back when it loads a module)
         p = Player(kind, *args, data=DATA + "crash" + kind)
         p.until({"play": "started", "pad": "alive", "list": "hello"}[kind])
         base = C.c_void_p()  # the first module is the program
@@ -531,6 +540,78 @@ def crashes(parent):
         code, place = p.p.wait(10) & 0xFFFFFFFF, f"{os.path.basename(EXE)}+{reads:x}"
         check(f"{kind}: says where it crashed", first["at"] == [place] == second["at"][:1] and second["at"][1].upper().startswith("KERNEL32.DLL+")
               and (first["kind"], first["code"], first["step"]) == (kind, "c0000005", 0) and first["seconds"] < 20 and code == 0xC0000005, first, second["at"], f"exit {code:#x}")
+
+
+class GamesThread:
+    """The one the game runs on, stopped while it's in the code that Dolphin makes at run time. Nothing in there is known to Windows."""
+    RCX, RDX, R8, R9, RSP, RIP = 0x80, 0x88, 0xB8, 0xC0, 0x98, 0xF8  # in Windows' CONTEXT
+
+    def __init__(self, k, p):
+        self.k, self.process = k, W.HANDLE(int(p.p._handle))
+        k.OpenThread.restype = W.HANDLE
+        for t in psutil.Process(p.p.pid).threads():
+            self.thread, name = W.HANDLE(k.OpenThread(0x1FFFFF, False, t.id)), C.c_wchar_p()
+            k.GetThreadDescription(self.thread, C.byref(name))
+            if (name.value or "").startswith("CPU"):
+                break
+        room = C.create_string_buffer(1232 + 16)
+        self.at = C.cast(C.addressof(room) + -C.addressof(room) % 16, C.POINTER(C.c_char * 1232)).contents
+        self.room, part, end = room, (C.c_uint64 * 6)(), time.time() + 20
+        while time.time() < end:
+            k.SuspendThread(self.thread)
+            struct.pack_into("<I", self.at, 0x30, 0x10000F)  # all of it but what a debugger adds
+            if k.GetThreadContext(self.thread, self.at) and self.get(self.RSP) % 16 == 0:
+                k.VirtualQueryEx(self.process, C.c_void_p(self.get(self.RIP)), part, 48)
+                if part[5] & 0xFFFFFFFF == 0x20000 and part[4] >> 32 & 0xF0:  # nobody's file, and it may run
+                    return
+            k.ResumeThread(self.thread), time.sleep(0.001)
+        raise AssertionError("never in its own code")
+
+    def get(self, which):
+        return struct.unpack_from("<Q", self.at, which)[0]
+
+    def calls(self, to, first, back=None):
+        """Goes on with a call of `to(first, 0, 0, 0)`; from there back to where it was, or to `back`. Where it was."""
+        was, stack = bytes(self.at), self.get(self.RSP) - (0x408 if back else 8)
+        self.k.WriteProcessMemory(self.process, C.c_void_p(stack), struct.pack("<Q", back or self.get(self.RIP)), 8, None)
+        for which, value in (self.RCX, first), (self.RDX, 0), (self.R8, 0), (self.R9, 0), (self.RSP, stack), (self.RIP, to):
+            struct.pack_into("<Q", self.at, which, value)
+        self.goes_on(self.at)
+        return was
+
+    def goes_on(self, at):
+        self.at[:] = bytes(at)
+        assert self.k.SetThreadContext(self.thread, self.at)
+        self.k.ResumeThread(self.thread)
+
+
+def crashes_in_the_game(parent):
+    """The same on the game's own thread, which is the one that matters most. And what's caught further in is no crash."""
+    if WHICH != "dolphin":
+        return
+    k = threads_of_others()
+    call = lambda module, name: k.GetProcAddress(k.GetModuleHandleW(module), name)
+    started = lambda n: (k.SetErrorMode(2), p := play(parent, data=DATA + n, sets=["Dolphin.Core.EmulationSpeed=0.0"]), p.until("started"))[1]
+    for what, where, first, code in ("a fault", None, 0x10, 0xC0000005), ("an exception nobody catches", call("kernelbase", b"RaiseException"), 0xE06D7363, 0xE06D7363):
+        p, base = started("crash" + what[:5]), C.c_void_p()
+        k.K32EnumProcessModules(int(p.p._handle), C.byref(base), 8, C.byref(W.DWORD()))
+        GamesThread(k, p).calls(where or base.value + code_at(READS), first)
+        one, two = p.until("crashed"), p.until("crashed")
+        left, place = p.p.wait(10) & 0xFFFFFFFF, one["at"][0].lower()
+        check(f"the game's own thread: says {what}", place == f"{os.path.basename(EXE)}+{code_at(READS):x}" if not where else place.startswith("kernelbase.dll+"), one, two["at"][:4])
+        check("and ends with its code", (one["kind"], int(one["code"], 16), left) == ("play", code, code) and len(two["at"]) > 1, f"{left:#x}")
+    p = started("caught")
+    base, text = C.c_void_p(), k.VirtualAllocEx(int(p.p._handle), None, 4096, 0x3000, 4)
+    k.K32EnumProcessModules(int(p.p._handle), C.byref(base), 8, C.byref(W.DWORD()))
+    circle = base.value + code_at(b"\xeb\xfe")  # jmp to itself
+    was = (t := GamesThread(k, p)).calls(call("kernel32", b"OutputDebugStringW"), text, circle)  # throws, and catches it itself
+    time.sleep(0.5)
+    k.SuspendThread(t.thread)
+    k.GetThreadContext(t.thread, t.at)
+    came = t.get(t.RIP) == circle
+    t.goes_on(was)
+    p.seen.clear(), p.until("alive"), p.until("alive")
+    check("one that's caught further in is no crash, and the game goes on", came and p.end() == 0 and not [e for e in p.seen if e["ev"] == "crashed"], came)
 
 
 def stranger(_):
@@ -700,7 +781,7 @@ make_games()
 before = registry()
 home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os.path.expanduser("~"), "Documents", "Dolphin Emulator")]
 had = [os.path.exists(h) for h in home]
-together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (room, Parent()), (menus, None), (beside, Parent()), (stranger, None), (crashes, Parent()))
+together((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (room, Parent()), (menus, None), (beside, Parent()), (stranger, None), (crashes, Parent()), (crashes_in_the_game, Parent()))
 if WHICH == "stand-in":
     together((stand_in, Parent()))
 together(*[(lane, n) for n in range(4)])
