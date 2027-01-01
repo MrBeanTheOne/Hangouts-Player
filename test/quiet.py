@@ -502,9 +502,9 @@ def dead_zones(parent):
 
 class Way:
     """What Hangouts carries between a guest and the host: two ports of this PC, one on each side."""
-    def __init__(self, lie=None):
-        """`lie`: (these bytes of the host's, those in their place), as a host with a changed player would send them."""
-        self.lie, self.lied = lie, 0
+    def __init__(self, lie=None, late=0):
+        """`lie`: (these bytes of the host's, those in their place), as a host with a changed player would send them. `late`: seconds each way takes."""
+        self.lie, self.lied, self.late = lie, 0, late
         self.guest, self.host = (socket.socket(socket.AF_INET, socket.SOCK_DGRAM) for _ in range(2))
         [s.bind(("127.0.0.1", 0)) for s in (self.guest, self.host)]
         self.to_host, self.to_guest = None, None
@@ -522,8 +522,8 @@ class Way:
                     self.to_guest = at
                 elif self.lie and self.lie[0] in data:
                     data, self.lied = data.replace(*self.lie, 1), self.lied + 1
-                if getattr(self, name):
-                    other.sendto(data, getattr(self, name))
+                if to := getattr(self, name):
+                    threading.Timer(self.late, other.sendto, (data, to)).start() if self.late else other.sendto(data, to)
             except ConnectionResetError:
                 continue  # Windows' word for: nobody was there
             except OSError:
@@ -610,6 +610,32 @@ def shared(_):
     host.until("net", **{"is": "open"})
     check("and once it can be read, one that has nothing to bring home is just cleared away", not os.path.exists(mark))
     check("who doesn't want to wait any more can go", host.end() == 0)
+
+
+def late_answers(_):
+    """A guest who asks before the host is there, and hears each answer 1.6 s late: one try after the other would end the next, for good."""
+    if WHICH != "dolphin":
+        return
+    way, seats = Way(late=0.8), [1, 2]
+    host, guest = (Player("play", "--shared", "--parent", Parent().hwnd, "--game", SHOWS, data=f"{DATA}late{s}", env={"PLAYER_TEST_SHARED": "1 4"}) for s in seats)
+    guest.tell("net", seat=2, host=1, seats=seats, ports=[way.ports()[0]])
+    host.tell("net", seat=1, host=1, seats=seats, ports=[way.ports()[1]])
+    port = host.until("net", **{"is": "open"})["port"]
+    time.sleep(5)
+    way.to_host, t = ("127.0.0.1", port), time.time()
+    try:
+        host.until("net", secs=20, **{"is": "in", "seats": seats})
+        took = time.time() - t
+    except AssertionError:
+        took = 99
+    check("a guest who asked too early, and hears the answers late, is in soon after the host is there", took < 5, f"{took:.1f} s", [e for e in guest.seen if e["ev"] != "alive"][-3:])
+    for p in (host, guest):
+        p.p.kill()
+    alone = Player("play", "--shared", "--parent", Parent().hwnd, "--game", SHOWS, data=f"{DATA}late3", env={"PLAYER_TEST_SHARED": "1 4"})
+    alone.tell("net", seat=2, host=1, seats=seats, ports=[Way().ports()[0]])
+    time.sleep(2)
+    t = time.time()
+    check("a guest who waits for a host that isn't there can go at once", alone.end() == 0 and time.time() - t < 1, f"{time.time() - t:.1f} s")
 
 
 def lying_host(_):
@@ -992,8 +1018,8 @@ before = registry()
 home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os.path.expanduser("~"), "Documents", "Dolphin Emulator")]
 had = [os.path.exists(h) for h in home]
 ONLY = sys.argv[2:]
-JOBS = ((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (dead_zones, Parent()), (room, Parent()), (shared, None), (lying_host, None), (menus, None), (beside, Parent()), (stranger, None), (crashes, Parent()), (crashes_in_the_game, Parent()))
-LATER = ("shared", "lying_host")  # a wave of their own: a dozen games more at once is too much for a PC that does something else, too
+JOBS = ((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (dead_zones, Parent()), (room, Parent()), (shared, None), (lying_host, None), (late_answers, None), (menus, None), (beside, Parent()), (stranger, None), (crashes, Parent()), (crashes_in_the_game, Parent()))
+LATER = ("shared", "lying_host", "late_answers")  # a wave of their own: a dozen games more at once is too much for a PC that does something else, too
 for later in (False, True):
     together(*[j for j in JOBS if (j[0].__name__ in LATER) == later and (not ONLY or j[0].__name__ in ONLY)])
 if WHICH == "stand-in" and not ONLY:

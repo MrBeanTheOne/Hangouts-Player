@@ -225,6 +225,7 @@ public:
   }
   void StopGame() override { m_stopped = Clock::now(), Shell::Wake(); }
   bool IsHosting() const override { return Hosts(); }
+  bool GivesUp() override { return Shell::Stopping() || Clock::now() - m_moved.load() >= ALL_IN; }
   void OnMsgStartGame() override
   {
     m_gone = 0;  // whoever went before this may have come again
