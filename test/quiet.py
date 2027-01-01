@@ -621,11 +621,12 @@ def late_answers(_):
     guest.tell("net", seat=2, host=1, seats=seats, ports=[way.ports()[0]])
     host.tell("net", seat=1, host=1, seats=seats, ports=[way.ports()[1]])
     port = host.until("net", **{"is": "open"})["port"]
-    time.sleep(5)
+    time.sleep(10)  # longer than a connected one may be silent, 8 s: the time before counts for nothing then
     way.to_host, t = ("127.0.0.1", port), time.time()
     try:
         host.until("net", secs=20, **{"is": "in", "seats": seats})
         took = time.time() - t
+        guest.until("net", secs=5, **{"is": "in", "seats": seats})
     except AssertionError:
         took = 99
     check("a guest who asked too early, and hears the answers late, is in soon after the host is there", took < 5, f"{took:.1f} s", [e for e in guest.seen if e["ev"] != "alive"][-3:])
