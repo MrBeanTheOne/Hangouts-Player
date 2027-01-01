@@ -33,7 +33,7 @@ One JSON object a line, UTF-8, at most 4096 bytes: commands (`cmd`) on its stdin
 | `{"ev":"hello","protocol":1,"player":"dolphin","version":"2612.1","commit":"1a2b3c4","can":["saves","keys","options"],"players":1}` | First, always, before anything slow. `can` below. `players`: how many can play on this PC. `commit`: the source it was built from |
 | `{"ev":"controller","name":"Xbox Series X Controller"}` | Soon after the start, and when one comes or goes. `""`: none |
 | `{"ev":"pad","pressed":["south","left_up"]}` | The buttons that are down, at each change, after `watch`. Empty while Hangouts isn't in front |
-| `{"ev":"sticks","left":[0,0],"right":[25,-3]}` | In `pad`, after `watch`, while there's a controller: where its sticks stand, in % of the whole way, to the right and up. As they are, before any dead zone. At the start, and when one has moved, ten times a second at most. Also while Hangouts isn't in front |
+| `{"ev":"sticks","left":[0,0],"right":[25,-3]}` | After `watch`, while there's a controller and no game runs, so in `pad` and while a game is paused: where the sticks stand, in % of the whole way, to the right and up. As they are, before any dead zone. Once at the start, after each `controller` and after `paused`, then when one has moved, ten times a second at most. Also while Hangouts isn't in front |
 | `{"ev":"keys","keys":[{"id":"south","name":"A","key":"X"}]}` | Soon after the start, and after `listen` or `keys_reset`. `name`: what the console calls it. `key`: what's on the person's keyboard, `""` for none |
 | `{"ev":"saves","slots":[{"slot":1,"at":1767031234}]}` | Soon after the start, and after a save. Only the slots with something in them; `at` in Unix seconds |
 | `{"ev":"options","options":[{"id":"sharpness","choices":["1x","2x","fit"],"set":"fit"}]}` | The settings this player has on this PC, the picture's and the controller's, soon after the start and after `set` or `options_reset`. Once more when a game runs: without the ones that game doesn't allow |
@@ -110,7 +110,7 @@ A player says only what it has, and only the choices this PC can do. They count 
 | `id` | | `choices` |
 |---|---|---|
 | `rumble` | Off, no game reaches any controller's motor, and one that's running stops at once | `off`, `on` |
-| `left_dead_zone`, `right_dead_zone` | For a stick that doesn't come back to the middle: the game sees it in the middle as long as it's pushed less than this, in % of the whole way. All the way is still all the way. Keys aren't touched by it | `off`, `5`, `10`, `15`, `20`, `30`, `40` |
+| `left_dead_zone`, `right_dead_zone` | For a stick that doesn't come back to the middle: the game sees it in the middle as long as it's pushed less than this, in % of the whole way. All the way is still all the way. One key does the same as without it; two at once push a little further | `off`, `5`, `10`, `15`, `20`, `30`, `40` |
 
 An option or a choice Hangouts doesn't know isn't shown.
 

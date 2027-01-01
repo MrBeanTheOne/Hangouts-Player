@@ -6,6 +6,7 @@
 #pragma once
 
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -47,9 +48,9 @@ bool HasKeyboard();
 bool InputOn();
 // The buttons that are down, by PLAYER.md's names: says them if somebody watches and they changed.
 void Pressed(std::vector<std::string> buttons);
-// Where the sticks stand, in % of the whole way: the left one's x and y, then the right one's. Says it in `pad`, if
-// somebody watches and one has moved, ten times a second at most.
-void Sticks(const std::array<int, 4>& now);
+// Where the sticks stand, in % of the whole way: the left one's x and y, then the right one's. Says it if somebody
+// watches and one has moved, ten times a second at most. Nothing: whatever comes next is news.
+void Sticks(const std::optional<std::array<int, 4>>& now);
 struct Option
 {
   std::string id;

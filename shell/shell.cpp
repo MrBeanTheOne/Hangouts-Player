@@ -794,24 +794,23 @@ void SayOptions(const std::vector<Option>& options)
   Say({{"ev", Json("options")}, {"options", picojson::value(all)}});
 }
 
-void Sticks(const std::array<int, 4>& now)
+void Sticks(const std::optional<std::array<int, 4>>& now)
 {
-  static std::array<int, 4> before;
-  static auto said = std::chrono::steady_clock::time_point::min();
-  if (!s_watching || std::string_view(s_kind.load()) != "pad")
+  static std::optional<std::array<int, 4>> before;
+  static Clock::time_point said;
+  if (!s_watching || !now)
   {
-    said = std::chrono::steady_clock::time_point::min();
+    before.reset();
     return;
   }
   // (a stick that nobody touches still shivers by 1)
-  const bool first = said == std::chrono::steady_clock::time_point::min();
-  const bool moved = !std::ranges::equal(now, before, [](int a, int b) { return std::abs(a - b) < 2; });
-  const auto time = std::chrono::steady_clock::now();
-  if (!first && (!moved || time - said < std::chrono::milliseconds(100)))
+  const auto same = [](int a, int b) { return std::abs(a - b) < 2; };
+  const auto time = Clock::now();
+  if (before && (std::ranges::equal(*now, *before, same) || time - said < std::chrono::milliseconds(100)))
     return;
   before = now;
   said = time;
-  const auto stick = [&](int i) { return picojson::value(picojson::array{Json(now[i]), Json(now[i + 1])}); };
+  const auto stick = [&](int i) { return picojson::value(picojson::array{Json((*now)[i]), Json((*now)[i + 1])}); };
   Say({{"ev", Json("sticks")}, {"left", stick(0)}, {"right", stick(2)}});
 }
 

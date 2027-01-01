@@ -299,7 +299,10 @@ void FindPad()
   }
   static bool said = false;
   if (!std::exchange(said, true) || before != s_pad_name)
+  {
     Shell::Say({{"ev", Json("controller")}, {"name", Json(s_pad ? s_pad->GetName() : "")}});
+    Shell::Sticks({});
+  }
   MapControls();
 }
 
@@ -354,7 +357,10 @@ void ReadPad()
       };
       return static_cast<int>(std::lround(100 * (push(more) - push(less))));
     };
-    Shell::Sticks({way("Left X+", "Left X-"), way("Left Y+", "Left Y-"), way("Right X+", "Right X-"), way("Right Y+", "Right Y-")});
+    if (Engine::Now() == Engine::State::Running)
+      Shell::Sticks({});  // the game has them
+    else
+      Shell::Sticks({{way("Left X+", "Left X-"), way("Left Y+", "Left Y-"), way("Right X+", "Right X-"), way("Right Y+", "Right Y-")}});
     for (const auto* const input : s_pad->Inputs())
     {
       if (!input->IsDetectable() || !(input->GetState() > 0.5))
