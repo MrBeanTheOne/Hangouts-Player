@@ -1047,9 +1047,11 @@ home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os
 had = [os.path.exists(h) for h in home]
 ONLY = sys.argv[2:]
 JOBS = ((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (dead_zones, Parent()), (moving_stick, Parent()), (room, Parent()), (shared, None), (lying_host, None), (late_answers, None), (menus, None), (beside, Parent()), (stranger, None), (crashes, Parent()), (crashes_in_the_game, Parent()))
-LATER = ("shared", "lying_host", "late_answers")  # a wave of their own: a dozen games more at once is too much for a PC that does something else, too
-for later in (False, True):
-    together(*[j for j in JOBS if (j[0].__name__ in LATER) == later and (not ONLY or j[0].__name__ in ONLY)])
+# In three waves: each start of Dolphin takes longer the more there are at once, and a dozen and more came close to the 15 s that `until` waits. The last ones have several players each.
+SECOND = ("rumble", "dead_zones", "moving_stick", "room", "menus", "beside", "stranger")
+THIRD = ("shared", "lying_host", "late_answers")
+for wave in range(3):
+    together(*[j for j in JOBS if (j[0].__name__ in SECOND) + 2 * (j[0].__name__ in THIRD) == wave and (not ONLY or j[0].__name__ in ONLY)])
 if WHICH == "stand-in" and not ONLY:
     together((stand_in, Parent()))
 ONLY or together(*[(lane, n) for n in range(4)])
