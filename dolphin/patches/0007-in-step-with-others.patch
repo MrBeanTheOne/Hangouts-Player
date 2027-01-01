@@ -59,7 +59,7 @@ index 3741be1..f2e715d 100644
  
  // used for traversal packets and wake-up packets
 diff --git a/Source/Core/Core/NetPlayClient.cpp b/Source/Core/Core/NetPlayClient.cpp
-index 229fb4e..08a857e 100644
+index 229fb4e..7dc6fb9 100644
 --- a/Source/Core/Core/NetPlayClient.cpp
 +++ b/Source/Core/Core/NetPlayClient.cpp
 @@ -131,7 +131,8 @@ NetPlayClient::NetPlayClient(const std::string& address, const u16 port, NetPlay
@@ -103,23 +103,26 @@ index 229fb4e..08a857e 100644
  
      Player player{};
      player.name = m_player_name;
-@@ -332,11 +341,43 @@ static void ReceiveSyncIdentifier(NetPacket& spac, SyncIdentifier& sync_identifi
+@@ -332,11 +341,46 @@ static void ReceiveSyncIdentifier(NetPacket& spac, SyncIdentifier& sync_identifi
      spac >> x;
  }
  
 +// What a host of ours never says, see NetPlayServer.cpp. Codes neither: they'd be the host's own program in this console.
-+static bool IsStrange(MessageID mid, bool plays)
++static bool IsStrange(MessageID mid, bool start_heard)
 +{
 +  switch (mid)
 +  {
-+  // once, before the game
++  // once, before the game: from the start on the main thread uses what these would change
++  case MessageID::PadMapping:
++  case MessageID::WiimoteMapping:
++  case MessageID::GBAConfig:
 +  case MessageID::StartGame:
 +  case MessageID::ChangeGame:
 +  case MessageID::SyncSaveData:
 +  case MessageID::ChunkedDataStart:
 +  case MessageID::ChunkedDataPayload:
 +  case MessageID::ChunkedDataEnd:
-+    return plays;
++    return start_heard;
 +  case MessageID::ChatMessage:
 +  case MessageID::PadHostData:
 +  case MessageID::WiimoteData:
@@ -142,12 +145,12 @@ index 229fb4e..08a857e 100644
  {
    MessageID mid{};
    packet >> mid;
-+  if (!packet || IsStrange(mid, m_is_running.IsSet()))
++  if (!packet || IsStrange(mid, m_start_heard))
 +    return;
  
    INFO_LOG_FMT(NETPLAY, "Got server message: {:x}", static_cast<u8>(mid));
  
-@@ -486,6 +527,9 @@ void NetPlayClient::OnPlayerJoin(NetPacket& packet)
+@@ -486,6 +530,9 @@ void NetPlayClient::OnPlayerJoin(NetPacket& packet)
  
    INFO_LOG_FMT(NETPLAY, "Player {} ({}) using {} joined", player.name, player.pid, player.revision);
  
@@ -157,7 +160,7 @@ index 229fb4e..08a857e 100644
    {
      std::lock_guard lkp(m_crit.players);
      m_players[player.pid] = player;
-@@ -500,6 +544,8 @@ void NetPlayClient::OnPlayerLeave(NetPacket& packet)
+@@ -500,6 +547,8 @@ void NetPlayClient::OnPlayerLeave(NetPacket& packet)
  {
    PlayerId pid{};
    packet >> pid;
@@ -166,7 +169,7 @@ index 229fb4e..08a857e 100644
  
    {
      std::lock_guard lkp(m_crit.players);
-@@ -829,6 +875,20 @@ void NetPlayClient::OnGameStatus(NetPacket& packet)
+@@ -829,8 +878,23 @@ void NetPlayClient::OnGameStatus(NetPacket& packet)
    m_dialog->Update();
  }
  
@@ -186,8 +189,11 @@ index 229fb4e..08a857e 100644
 +
  void NetPlayClient::OnStartGame(NetPacket& packet)
  {
++  m_start_heard = true;
    {
-@@ -931,6 +991,11 @@ void NetPlayClient::OnStartGame(NetPacket& packet)
+     std::lock_guard lkg(m_crit.game);
+ 
+@@ -931,6 +995,11 @@ void NetPlayClient::OnStartGame(NetPacket& packet)
      m_net_settings.is_hosting = m_local_player->IsHost();
    }
  
@@ -199,7 +205,7 @@ index 229fb4e..08a857e 100644
    m_dialog->OnMsgStartGame();
  }
  
-@@ -1011,10 +1076,6 @@ void NetPlayClient::OnSyncSaveData(NetPacket& packet)
+@@ -1011,10 +1080,6 @@ void NetPlayClient::OnSyncSaveData(NetPacket& packet)
      OnSyncSaveDataNotify(packet);
      break;
  
@@ -210,7 +216,7 @@ index 229fb4e..08a857e 100644
    case SyncSaveDataID::GCIData:
      OnSyncSaveDataGCI(packet);
      break;
-@@ -1023,12 +1084,8 @@ void NetPlayClient::OnSyncSaveData(NetPacket& packet)
+@@ -1023,12 +1088,8 @@ void NetPlayClient::OnSyncSaveData(NetPacket& packet)
      OnSyncSaveDataWii(packet);
      break;
  
@@ -225,7 +231,7 @@ index 229fb4e..08a857e 100644
      break;
    }
  }
-@@ -1315,13 +1372,8 @@ void NetPlayClient::OnSyncSaveDataWii(NetPacket& packet)
+@@ -1315,13 +1376,8 @@ void NetPlayClient::OnSyncSaveDataWii(NetPacket& packet)
    }
    if (has_redirected_save)
    {
@@ -241,7 +247,7 @@ index 229fb4e..08a857e 100644
    }
  
    SetWiiSyncData(std::move(temp_fs), std::move(titles), std::move(redirect_path));
-@@ -1600,7 +1652,7 @@ void NetPlayClient::Disconnect()
+@@ -1600,7 +1656,7 @@ void NetPlayClient::Disconnect()
    else
      return;
  
@@ -250,7 +256,7 @@ index 229fb4e..08a857e 100644
    {
      switch (netEvent.type)
      {
-@@ -1729,6 +1781,18 @@ std::vector<const Player*> NetPlayClient::GetPlayers()
+@@ -1729,6 +1785,18 @@ std::vector<const Player*> NetPlayClient::GetPlayers()
    return players;
  }
  
@@ -269,7 +275,7 @@ index 229fb4e..08a857e 100644
  const NetSettings& NetPlayClient::GetNetSettings() const
  {
    return m_net_settings;
-@@ -2101,17 +2165,28 @@ bool NetPlayClient::GetNetPads(const int pad_nb, const bool batching, GCPadStatu
+@@ -2101,17 +2169,28 @@ bool NetPlayClient::GetNetPads(const int pad_nb, const bool batching, GCPadStatu
  
    // Now, we either use the data pushed earlier, or wait for the
    // other clients to send it to us
@@ -304,7 +310,7 @@ index 229fb4e..08a857e 100644
    auto& movie = Core::System::GetInstance().GetMovie();
    if (movie.IsRecordingInput())
 diff --git a/Source/Core/Core/NetPlayClient.h b/Source/Core/Core/NetPlayClient.h
-index b0fa0dc..1b6dc82 100644
+index b0fa0dc..639adeb 100644
 --- a/Source/Core/Core/NetPlayClient.h
 +++ b/Source/Core/Core/NetPlayClient.h
 @@ -113,6 +113,18 @@ public:
@@ -326,11 +332,12 @@ index b0fa0dc..1b6dc82 100644
    const NetSettings& GetNetSettings() const;
  
    // Called from the GUI thread.
-@@ -320,6 +332,10 @@ private:
+@@ -320,6 +332,11 @@ private:
    std::thread m_game_digest_thread;
    bool m_should_compute_game_digest = false;
    Common::Event m_gc_pad_event;
 +  ConnectionError m_why_not = ConnectionError::NoError;
++  bool m_start_heard = false;  // the network thread's alone
 +  std::atomic<int> m_waits_for = -1;
 +  std::array<std::atomic<u32>, 4> m_waited_ms{};
 +  std::atomic<u32> m_asked = 0;

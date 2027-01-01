@@ -598,8 +598,17 @@ def shared(_):
     host.until("ended")
     check("who leaves in order ends it for the other one, and nobody is out of step", left == 0 == host.p.wait(5) and not net(host, "apart") + net(guest, "apart"), f"{time.time() - t:.1f} s", net(host))
     check("and the guest's copy of the host's saves goes with it", there and not os.path.exists(copy), there, os.path.exists(copy))
+    # a host's game whose saves aren't home yet, as that player is still closing: nobody begins another one over them
+    mark = f"{DATA}s1/WiiSession.host"
+    with open(mark, "wb") as f:
+        f.write(b"0001000000000000\n"), f.flush()
+    held = W.HANDLE(_winapi.CreateFile(mark, 0x80000000, 0, 0, 3, 0, 0))
+    p = start(1, 1, [5000], [1, 2])
+    check("no new game while the last one's saves aren't home", p.until("error")["code"] == "cant_start" and p.p.wait(10) == 1 and os.path.exists(mark), p.seen[-2:])
+    C.windll.kernel32.CloseHandle(held)
     host = start(1, 1, [5000], [1, 2])
     host.until("net", **{"is": "open"})
+    check("and once it can be read, one that has nothing to bring home is just cleared away", not os.path.exists(mark))
     check("who doesn't want to wait any more can go", host.end() == 0)
 
 

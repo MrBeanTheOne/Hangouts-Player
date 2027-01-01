@@ -1,5 +1,5 @@
 diff --git a/Source/Core/Core/WiiRoot.cpp b/Source/Core/Core/WiiRoot.cpp
-index 0f3397f..a239c67 100644
+index 0f3397f..2127d82 100644
 --- a/Source/Core/Core/WiiRoot.cpp
 +++ b/Source/Core/Core/WiiRoot.cpp
 @@ -4,6 +4,7 @@
@@ -18,7 +18,7 @@ index 0f3397f..a239c67 100644
  #include "Core/IOS/IOS.h"
  #include "Core/IOS/Uids.h"
  #include "Core/Movie.h"
-@@ -229,6 +231,57 @@ void InitializeWiiRoot(bool use_temporary)
+@@ -229,6 +231,69 @@ void InitializeWiiRoot(bool use_temporary)
    s_wii_root_initialized = true;
  }
  
@@ -27,18 +27,30 @@ index 0f3397f..a239c67 100644
 +  return File::GetUserPath(D_USER_IDX) + "WiiSession.host";
 +}
 +
++static File::IOFile s_mark;
++
++bool SessionIsMarked()
++{
++  return File::Exists(SessionMark());
++}
++
 +void MarkSession(const std::vector<u64>& titles)
 +{
 +  std::string text;
 +  for (const u64 title : titles)
 +    text += fmt::format("{:016x}\n", title);
-+  if (!text.empty())
-+    File::WriteStringToFile(SessionMark(), text);
++  // (opened like this, nobody else can open it until it's closed or the process is gone)
++  if (!text.empty() && s_mark.Open(SessionMark(), "wb"))
++  {
++    s_mark.WriteString(text);
++    s_mark.Flush();
++  }
 +}
 +
 +void UnmarkSession()
 +{
-+  if (File::Exists(SessionMark()))
++  s_mark.Close();
++  if (SessionIsMarked())
 +    File::Delete(SessionMark());
 +}
 +
@@ -46,7 +58,7 @@ index 0f3397f..a239c67 100644
 +{
 +  std::string text;
 +  const std::string root = File::GetUserPath(D_USER_IDX) + "WiiSession" DIR_SEP;
-+  if (!File::Exists(SessionMark()) || !File::ReadFileToString(SessionMark(), text))
++  if (!SessionIsMarked() || !File::ReadFileToString(SessionMark(), text))
 +    return false;
 +  bool rescued = false;
 +  if (File::Exists(root))
@@ -77,19 +89,22 @@ index 0f3397f..a239c67 100644
  {
    if (WiiRootIsTemporary())
 diff --git a/Source/Core/Core/WiiRoot.h b/Source/Core/Core/WiiRoot.h
-index 2b029b2..b77aa6b 100644
+index 2b029b2..bacd50d 100644
 --- a/Source/Core/Core/WiiRoot.h
 +++ b/Source/Core/Core/WiiRoot.h
-@@ -26,6 +26,13 @@ enum class RestoreReason
+@@ -26,6 +26,16 @@ enum class RestoreReason
  void InitializeWiiRoot(bool use_temporary);
  void ShutdownWiiRoot();
  
 +// A game with others keeps the host's saves in a folder of its own and copies them back at its end. So that they aren't lost if the
 +// program doesn't get there: `MarkSession` once such a game runs, `UnmarkSession` after its proper end, and `RescueSession` before
 +// the next game, whichever it is, copies them back if the mark is still there. What they replace lies in Backup/before-rescue then.
++// The mark is held open, so nothing is rescued from a game that's still on. While it's there no other game with others may begin: that
++// one's folder would take this one's place.
 +void MarkSession(const std::vector<u64>& titles);
 +void UnmarkSession();
 +bool RescueSession();
++bool SessionIsMarked();
 +
  bool WiiRootIsInitialized();
  bool WiiRootIsTemporary();
