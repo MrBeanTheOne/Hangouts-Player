@@ -11,6 +11,8 @@ EXE = os.path.join(ROOT, "out", WHICH, f"hangouts-player-{WHICH}.exe")
 CONVERT = os.path.join(ROOT, "build", "test", "convert.exe")  # test/build.cmd makes it
 HERE = tempfile.mkdtemp(prefix="player-")
 DATA, GAMES = os.path.join(HERE, "data ü"), os.path.join(HERE, "games é")
+CWD = os.path.join(HERE, "started here")  # every player is, and none leaves anything there
+os.mkdir(CWD)
 LOOP = os.path.join(GAMES, "loop.dol" if WHICH == "dolphin" else "loop.standin")
 SHOWS = os.path.join(GAMES, "shows.dol") if WHICH == "dolphin" else LOOP
 
@@ -77,7 +79,7 @@ class Player:
     def __init__(self, *args, data=DATA, sets=(), env=None, exe=EXE):
         self.t0 = time.time()
         self.p = subprocess.Popen([exe, args[0], "--data", data, *map(str, args[1:]), "--silent", *[x for s in sets for x in ("--set", s)]],
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", env={**os.environ, **(env or {})})
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, encoding="utf-8", env={**os.environ, **(env or {})}, cwd=CWD)
         self.pids.append(self.p.pid)
         self.q, self.seen = queue.Queue(), []
         threading.Thread(target=self.read, daemon=True).start()
@@ -614,7 +616,8 @@ def lying_host(_):
             "you are number 1": (b"\0\2\0\2", b"\0\2\0\1"), "you have left": (b"\0\2\xA6\0", b"\0\2\x11\2")}
 
     def one(what):
-        name = f"{DATA}l{list(lies).index(what)}"
+        top = os.path.join(HERE, f"liar {list(lies).index(what)}")  # three folders down, as the lie goes up
+        name = os.path.join(top, "a", "b", "data")
         way, own = Way(lies[what]), os.path.join(name + "2", "GC", "USA", "Card A", "own.gci")
         os.makedirs(os.path.dirname(own)), open(own, "wb").write(b"mine")
         both = [Player("play", "--shared", "--parent", Parent().hwnd, "--game", SHOWS, data=name + str(seat), env=env) for seat in seats]
@@ -627,9 +630,9 @@ def lying_host(_):
         else:
             ok = both[1].until("error", secs=40)["code"] == "cant_play_together" and both[1].p.wait(10) == 1 and not any(e["ev"] == "started" for e in both[1].seen)
         both[0].end()
-        strange = [f for f in os.listdir(HERE) if f not in before_]
+        strange = [f for d in ("", "a", os.path.join("a", "b")) for f in os.listdir(os.path.join(top, d)) if f not in ("a", "b", "data1", "data2")]
+        strange += [f for f in os.listdir(os.path.join(name + "2", "GC")) if f not in ("USA", "EUR", "JAP", "JPN", "NetPlayTemp")]
         check(f"the host says: {what}. The guest doesn't believe it", way.lied and ok and open(own, "rb").read() == b"mine" and not strange, way.lied, strange, both[1].seen[-2:])
-    before_ = set(os.listdir(HERE)) | {f"data \u00fcl{i}{s}" for i in range(len(lies)) for s in seats} | {f"data \u00fc{x}" for x in [*range(20), *(f"lane{i}" for i in range(4)), *(f"s{i}" for i in range(5))]}
 
     def safe(what):
         try:
@@ -981,13 +984,16 @@ home = [os.path.join(os.environ["APPDATA"], "Dolphin Emulator"), os.path.join(os
 had = [os.path.exists(h) for h in home]
 ONLY = sys.argv[2:]
 JOBS = ((basics, Parent()), (ends, None), (keys, None), (options, None), (saves, None), (lists, None), (network, Parent()), (lending, Parent()), (rumble, Parent()), (dead_zones, Parent()), (room, Parent()), (shared, None), (lying_host, None), (menus, None), (beside, Parent()), (stranger, None), (crashes, Parent()), (crashes_in_the_game, Parent()))
-together(*[j for j in JOBS if not ONLY or j[0].__name__ in ONLY])
+LATER = ("shared", "lying_host")  # a wave of their own: a dozen games more at once is too much for a PC that does something else, too
+for later in (False, True):
+    together(*[j for j in JOBS if (j[0].__name__ in LATER) == later and (not ONLY or j[0].__name__ in ONLY)])
 if WHICH == "stand-in" and not ONLY:
     together((stand_in, Parent()))
 ONLY or together(*[(lane, n) for n in range(4)])
 left = [p for p in Player.pids if psutil.pid_exists(p) and "hangouts-player" in psutil.Process(p).name()]
 check("20 starts and stops", len(times) == (0 if ONLY else 20) and not left and not bad, bad, left, f"{min(times or [0]) * 1000:.0f} to {max(times or [0]) * 1000:.0f} ms, four at a time")
 check("the registry as before", registry() == before)
+check("nothing left where they were started", os.listdir(CWD) == [], os.listdir(CWD))
 check("no Dolphin folder made elsewhere", [os.path.exists(h) for h in home] == had)
 gc.collect()
 shutil.rmtree(HERE, ignore_errors=True)
